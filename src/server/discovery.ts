@@ -14,11 +14,23 @@ export const FICTIONAL_CANDIDATES: Candidate[] = [
 ];
 
 type FetchLike = typeof fetch;
+const BASE = "https://api.crustdata.com";
+const API_VERSION = "2025-11-01";
+const SEARCH_FIELDS = [
+  "crustdata_company_id", "basic_info.name", "basic_info.primary_domain", "basic_info.description",
+  "locations.headquarters", "locations.city", "locations.country", "taxonomy.professional_network_industry",
+];
 
-function keywordFor(policy: Pick<Policy, "itemDescription">): string {
+function headers(apiKey: string) {
+  return { Authorization: `Bearer ${apiKey}`, "x-api-version": API_VERSION, "Content-Type": "application/json", Accept: "application/json" };
+}
+
+/** Search query for the requested item, e.g. "Apple MacBook laptop reseller IT hardware distributor". */
+export function searchQueryFor(policy: Pick<Policy, "itemDescription">): string {
   const d = policy.itemDescription.toLowerCase();
-  if (/macbook|apple|laptop|notebook/.test(d)) return "laptop reseller";
-  return d.split(",")[0]!.slice(0, 60);
+  if (/macbook|apple/.test(d)) return "Apple MacBook laptop reseller IT hardware distributor";
+  if (/laptop|notebook/.test(d)) return "laptop reseller IT hardware distributor";
+  return `${policy.itemDescription.split(",")[0]!.slice(0, 60)} supplier distributor`;
 }
 
 function normalizeDomain(raw: unknown): string | undefined {
@@ -26,27 +38,51 @@ function normalizeDomain(raw: unknown): string | undefined {
   return raw.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "").toLowerCase().slice(0, 120);
 }
 
-/** Narrow an unknown Crustdata payload to candidates. Tolerates shape drift. */
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+const obj = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/** Narrow an unknown Crustdata company record (search result or identify company_data). */
+export function narrowCompany(item: unknown, policy: Pick<Policy, "deliveryCity">, reason: string): Candidate | null {
+  const c = obj(item);
+  const basic = obj(c.basic_info);
+  const loc = obj(c.locations);
+  const tax = obj(c.taxonomy);
+  const name = str(basic.name) ?? str(c.company_name) ?? str(c.name);
+  if (!name) return null;
+  const id = c.crustdata_company_id ?? basic.crustdata_company_id ?? c.company_id;
+  const reasons = [reason];
+  const hq = str(loc.headquarters) ?? str(loc.city);
+  if (hq) reasons.push(hq.toLowerCase().includes(policy.deliveryCity.toLowerCase()) || (policy.deliveryCity === "Bengaluru" && /bangalore/i.test(hq)) ? `HQ in ${policy.deliveryCity}` : `HQ: ${hq.slice(0, 60)}`);
+  const industry = str(tax.professional_network_industry) ?? (Array.isArray(basic.industries) ? str(basic.industries[0]) : undefined);
+  if (industry) reasons.push(`Industry: ${industry.slice(0, 60)}`);
+  return {
+    name: name.slice(0, 120),
+    domain: normalizeDomain(basic.primary_domain ?? basic.website ?? c.company_website_domain ?? c.domain),
+    crustdataId: id != null && (typeof id === "number" || typeof id === "string") ? String(id).slice(0, 64) : undefined,
+    source: "crustdata",
+    reasons,
+  };
+}
+
+/** Narrow a Company Search payload to candidates. Tolerates shape drift. */
 export function narrowCrustdata(payload: unknown, policy: Pick<Policy, "deliveryCity">): Candidate[] {
-  const root = payload as Record<string, unknown> | null;
-  const list = Array.isArray(root?.companies) ? root!.companies : Array.isArray(root?.results) ? root!.results : Array.isArray(payload) ? payload : [];
+  const root = obj(payload);
+  const list = Array.isArray(root.companies) ? root.companies : Array.isArray(payload) ? payload : [];
   const out: Candidate[] = [];
+  const seen = new Set<string>();
   for (const item of list as unknown[]) {
-    if (!item || typeof item !== "object") continue;
-    const c = item as Record<string, unknown>;
-    const name = [c.company_name, c.name].find((v) => typeof v === "string" && v.trim()) as string | undefined;
-    if (!name) continue;
-    const id = c.company_id ?? c.id;
-    const domain = normalizeDomain(c.company_website_domain ?? c.website ?? c.domain ?? c.company_website);
-    const reasons = ["Crustdata Company Search match"];
-    const hq = [c.hq_city, c.headquarters, c.location].find((v) => typeof v === "string") as string | undefined;
-    if (hq && hq.toLowerCase().includes(policy.deliveryCity.toLowerCase())) reasons.push(`Headquartered in ${policy.deliveryCity}`);
-    if (typeof c.linkedin_industry === "string") reasons.push(`Industry: ${c.linkedin_industry}`);
-    out.push({ name: name.slice(0, 120), domain, crustdataId: id != null ? String(id).slice(0, 64) : undefined, source: "crustdata", reasons });
+    const c = narrowCompany(item, policy, "Crustdata Company Search match");
+    if (!c) continue;
+    const key = (c.domain ?? c.name).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(c);
     if (out.length >= 8) break;
   }
   return out;
 }
+
+const log = (event: string, outcome: string, extra: Record<string, unknown> = {}) => console.info(JSON.stringify({ event, outcome, ...extra }));
 
 export async function discoverCandidates(
   policy: Pick<Policy, "itemDescription" | "deliveryCity">,
@@ -61,35 +97,70 @@ export async function discoverCandidates(
   if (!apiKey) return fallback("live discovery not configured");
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 6000);
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 8000);
   try {
-    const res = await (opts.fetchImpl ?? fetch)("https://api.crustdata.com/screener/company/search", {
+    const res = await (opts.fetchImpl ?? fetch)(`${BASE}/company/search`, {
       method: "POST",
-      headers: { Authorization: `Token ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+      headers: headers(apiKey),
       body: JSON.stringify({
-        filters: [
-          { filter_type: "REGION", type: "in", value: ["India"] },
-          { filter_type: "KEYWORD", type: "in", value: [keywordFor(policy)] },
-        ],
-        page: 1,
+        search: { query: searchQueryFor(policy), mode: "hybrid" },
+        filters: { field: "locations.country", type: "in", value: ["India"] },
+        fields: SEARCH_FIELDS,
+        limit: 10,
       }),
       signal: ctrl.signal,
     });
-    if (!res.ok) {
-      console.info(JSON.stringify({ event: "discovery", outcome: "http_error", status: res.status }));
-      return fallback(`provider returned ${res.status}`);
-    }
+    if (!res.ok) { log("discovery", "http_error", { status: res.status }); return fallback(`provider returned ${res.status}`); }
     const candidates = narrowCrustdata(await res.json(), policy);
-    console.info(JSON.stringify({ event: "discovery", outcome: "ok", count: candidates.length }));
+    log("discovery", "ok", { count: candidates.length });
     if (!candidates.length) return fallback("provider returned no matches");
     return {
       provider: "crustdata",
-      label: "Live Crustdata Company Search results. Listing does not prove stock or reseller status; quotes in this demo are simulated.",
+      label: "Live Crustdata Company Search results. A listing does not prove stock or reseller status. Quotes in this demo are simulated; no outreach is sent.",
       candidates,
     };
   } catch (e) {
-    console.info(JSON.stringify({ event: "discovery", outcome: (e as Error).name === "AbortError" ? "timeout" : "error" }));
+    log("discovery", (e as Error).name === "AbortError" ? "timeout" : "error");
     return fallback("provider unavailable");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Company Identify for a supplier the buyer adds manually (domain preferred, else name).
+ * Returns null when not configured, unmatched or on error; the buyer can still add the supplier manually.
+ */
+export async function identifyCompany(
+  input: { domain?: string; name?: string },
+  policy: Pick<Policy, "deliveryCity">,
+  opts: { apiKey?: string; fetchImpl?: FetchLike; timeoutMs?: number } = {},
+): Promise<{ candidate: Candidate; confidence: number } | null> {
+  const apiKey = opts.apiKey ?? process.env.CRUSTDATA_API_KEY;
+  const domain = normalizeDomain(input.domain);
+  const name = input.name?.trim();
+  if (!apiKey || (!domain && !name)) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 6000);
+  try {
+    const res = await (opts.fetchImpl ?? fetch)(`${BASE}/company/identify`, {
+      method: "POST",
+      headers: headers(apiKey),
+      body: JSON.stringify(domain ? { domains: [domain] } : { names: [name], exact_match: false }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) { log("identify", "http_error", { status: res.status }); return null; }
+    const body: unknown = await res.json();
+    const first = obj(Array.isArray(body) ? body[0] : undefined);
+    const matches = Array.isArray(first.matches) ? first.matches : [];
+    const best = obj(matches[0]);
+    const candidate = narrowCompany(best.company_data, policy, domain ? "Crustdata Identify match on domain" : "Crustdata Identify match on name");
+    const confidence = typeof best.confidence_score === "number" ? best.confidence_score : 0;
+    log("identify", candidate ? "ok" : "no_match");
+    return candidate ? { candidate, confidence } : null;
+  } catch (e) {
+    log("identify", (e as Error).name === "AbortError" ? "timeout" : "error");
+    return null;
   } finally {
     clearTimeout(timer);
   }

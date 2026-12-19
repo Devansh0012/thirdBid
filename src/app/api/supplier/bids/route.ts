@@ -8,6 +8,6 @@ export function POST(request: NextRequest) {
     const value = await body(request);
     checkScope(value);
     const input = validate(BidSubmissionSchema.strict(), value);
-    return Response.json(submitBid(request, input), { status: 201 });
+    return Response.json(await submitBid(request, input), { status: 201 });
   });
 }

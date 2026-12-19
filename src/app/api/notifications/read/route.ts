@@ -1,0 +1,11 @@
+import type { NextRequest } from "next/server";
+import { markRead } from "@/server/reports";
+import { requireBuyer } from "@/server/buyer";
+import { body, withErrors } from "@/server/http";
+
+export function POST(request: NextRequest) {
+  return withErrors(async () => {
+    const buyer = await requireBuyer(request, "rfq.read");
+    return Response.json(await markRead(buyer, await body(request)));
+  });
+}

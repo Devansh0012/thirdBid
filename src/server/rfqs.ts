@@ -1,39 +1,42 @@
-import { randomUUID } from "node:crypto";
-import type { CreateRfqInput, Invitation, OpenRfqInput, Policy, PurchaseOrder, RfqState, RfqSummary } from "@/lib/contract";
-import { db, digest, token } from "./db";
+import type { CreateRfqInput, Invitation, OpenRfqInput, Policy, RfqSummary } from "@/lib/contract";
+import { db, digest, token, type Sql } from "./db";
+import type { Buyer } from "./buyer";
+import { audit, notify, rfqLink } from "./events";
 import { fail } from "./http";
 
-type Round = Omit<RfqSummary, "state"> & { buyerId: string; policyJson: string; ordered: number };
-const roundQuery = `
-  SELECT id, title, buyer_id AS buyerId, policy_json AS policyJson, created_at AS createdAt,
-    opens_at AS opensAt, closes_at AS closesAt,
-    EXISTS(SELECT 1 FROM orders WHERE rfq_id = rfqs.id) AS ordered
-  FROM rfqs`;
+export type Round = RfqSummary & { policy: Policy; createdBy: {userId:string; email:string}; orgName:string };
+const columns = `r.id,r.title,r.created_at AS "createdAt",r.opens_at AS "opensAt",r.closes_at AS "closesAt",
+  CASE WHEN r.state='OPEN' AND r.closes_at <= $2 THEN 'CLOSED' ELSE r.state END AS state`;
 
-function state(row: Round, now: string): RfqState {
-  if (row.ordered) return "ORDERED";
-  if (!row.closesAt) return "DRAFT";
-  return now >= row.closesAt ? "CLOSED" : "OPEN";
+export async function round(sql: Sql, id: string, orgId: string, now: Date): Promise<Round> {
+  const [row] = await sql.query<Round>(`SELECT ${columns}, r.policy_snapshot AS policy, o.name AS "orgName",
+    jsonb_build_object('userId',p.id,'email',p.email) AS "createdBy"
+    FROM procurement_requests r JOIN profiles p ON p.id=r.created_by JOIN organizations o ON o.id=r.org_id
+    WHERE r.org_id=$1 AND r.id::text=$3`, [orgId,now,id]);
+  if (!row) fail("NOT_FOUND","Request not found.");
+  return row;
 }
 
-export function round(id: string, now: string, owner?: string) {
-  const row = db().prepare<[string], Round>(roundQuery + " WHERE id = ?").get(id);
-  if (!row || (owner !== undefined && owner !== row.buyerId)) fail("FORBIDDEN", "RFQ unavailable to this session.");
-  const policy: Policy = JSON.parse(row.policyJson);
-  return { id, title: row.title, policy, opensAt: row.opensAt, closesAt: row.closesAt, state: state(row, now), serverNow: now };
+export async function lockRound(sql: Sql, id: string, orgId: string) {
+  const [row] = await sql.query("SELECT id FROM procurement_requests WHERE org_id=$1 AND id::text=$2 FOR UPDATE", [orgId,id]);
+  if (!row) fail("NOT_FOUND","Request not found.");
 }
 
-export function listRfqs(owner: string): RfqSummary[] {
-  const now = new Date().toISOString();
-  return db().prepare<[string], Round>(roundQuery + " WHERE buyer_id = ? ORDER BY created_at DESC, rowid DESC").all(owner)
-    .map(row => ({ id: row.id, title: row.title, createdAt: row.createdAt, opensAt: row.opensAt, closesAt: row.closesAt, state: state(row, now) }));
+export function listRfqs(buyer: Buyer, sql: Sql = db(), now = new Date()) {
+  return sql.query<RfqSummary>(`SELECT ${columns} FROM procurement_requests r WHERE r.org_id=$1 ORDER BY r.created_at DESC,r.id`,
+    [buyer.orgId,now]);
 }
 
-export function createRfq(owner: string, input: CreateRfqInput) {
-  const id = randomUUID();
-  db().prepare("INSERT INTO rfqs(id,buyer_id,title,policy_json,created_at) VALUES (?,?,?,?,?)")
-    .run(id, owner, input.title, JSON.stringify(input.policy), new Date().toISOString());
-  return { id };
+export async function createRfq(buyer: Buyer, input: CreateRfqInput) {
+  return db().tx(async sql => {
+    const [row] = await sql.query<{ id:string }>(`INSERT INTO procurement_requests(org_id,created_by,title,policy_snapshot)
+      VALUES ($1,$2,$3,$4) RETURNING id`, [buyer.orgId,buyer.userId,input.title,input.policy]);
+    const id = row!.id;
+    await sql.query("INSERT INTO procurement_items(request_id,description,quantity) VALUES ($1,$2,$3)",
+      [id,input.policy.itemDescription,input.policy.quantity]);
+    await audit(sql,buyer.orgId,buyer.userId,"RFQ_CREATED",id);
+    return { id };
+  });
 }
 
 function normalizeDomain(raw?: string) {
@@ -46,11 +49,13 @@ function normalizeDomain(raw?: string) {
   fail("VALIDATION_FAILED", "Check the supplier domain.");
 }
 
-export function openRfq(id: string, owner: string, input: OpenRfqInput) {
-  return db().transaction(() => {
+export function openRfq(id: string, buyer: Buyer, input: OpenRfqInput) {
+  return db().tx(async sql => {
+    const { orgId,userId } = buyer;
+    await lockRound(sql,id,orgId);
     const now = new Date();
-    const opensAt = now.toISOString();
-    if (round(id, opensAt, owner).state !== "DRAFT") fail("RFQ_NOT_DRAFT", "This RFQ has already opened.");
+    const rfq = await round(sql,id,orgId,now);
+    if (rfq.state !== "DRAFT") fail("RFQ_NOT_DRAFT","This RFQ has already opened.");
     const closesAt = new Date(now.getTime() + input.durationSeconds * 1000).toISOString();
     const seen = new Set<string>();
     const invitations: Invitation[] = [];
@@ -65,24 +70,19 @@ export function openRfq(id: string, owner: string, input: OpenRfqInput) {
         if (seen.has(identity)) fail("DUPLICATE_SUPPLIER", "Resolve duplicate supplier identities before opening.");
         seen.add(identity);
       }
-      const supplierId = randomUUID();
+      const [row] = await sql.query<{id:string}>(`INSERT INTO suppliers(org_id,name,domain,norm_key,crustdata_id,source)
+        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,norm_key) DO UPDATE SET norm_key=excluded.norm_key
+        RETURNING id`, [orgId,name,domain,domain ? "domain:" + domain : key,companyId,supplier.source]);
+      const supplierId = row!.id;
       const value = token();
-      db().prepare(`INSERT INTO suppliers(id,rfq_id,name,domain,norm_key,crustdata_id,source)
-        VALUES (?,?,?,?,?,?,?)`).run(supplierId, id, name, domain, key, companyId, supplier.source);
-      db().prepare("INSERT INTO invitations(id,rfq_id,supplier_id,token_digest,expires_at) VALUES (?,?,?,?,?)")
-        .run(randomUUID(), id, supplierId, digest(value), closesAt);
-      invitations.push({ supplierId, name, token: value, url: "/invite#token=" + value });
+      await sql.query(`INSERT INTO supplier_invitations(org_id,request_id,supplier_id,token_digest,expires_at)
+        VALUES ($1,$2,$3,$4,$5)`,[orgId,id,supplierId,digest(value),closesAt]);
+      invitations.push({ supplierId, name, token:value, url:"/invite#token=" + value });
     }
-    db().prepare("UPDATE rfqs SET opens_at = ?, closes_at = ? WHERE id = ?").run(opensAt, closesAt, id);
-    return { closesAt, invitations };
-  }).immediate();
-}
-
-export function readOrder(id: string, supplierId?: string): PurchaseOrder | null {
-  const row = db().prepare<[string, string | null, string | null], { receipt: string }>(`
-    SELECT o.receipt_json AS receipt FROM orders o
-    JOIN bid_versions v ON v.id = o.bid_version_id JOIN invitations i ON i.id = v.invitation_id
-    WHERE o.rfq_id = ? AND (? IS NULL OR i.supplier_id = ?)
-  `).get(id, supplierId ?? null, supplierId ?? null);
-  return row ? JSON.parse(row.receipt) : null;
+    await sql.query("UPDATE procurement_requests SET opens_at=$1,closes_at=$2,state='OPEN' WHERE id=$3 AND org_id=$4",
+      [now,closesAt,id,orgId]);
+    await audit(sql,orgId,userId,"RFQ_OPENED",id);
+    await notify(sql,orgId,rfq.createdBy.userId,"RFQ_OPENED","Bidding opened",rfq.title,rfqLink(id));
+    return { closesAt,invitations };
+  });
 }

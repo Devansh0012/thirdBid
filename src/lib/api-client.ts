@@ -1,7 +1,9 @@
-/** Typed browser client for the ThirdBid API (contract v1.1). */
+/** Typed browser client for the ThirdBid API (contract v2). */
 import type {
-  ApiError, BidReceipt, BidSubmission, BuyerRfqView, CandidatesResponse, CreateRfqInput,
-  Invitation, OpenRfqInput, ParseResponse, PurchaseOrder, RfqSummary, SupplierRfqView,
+  ApiError, Approval, BidReceipt, BidSubmission, BuyerRfqViewV2, CandidatesResponse, CreateRfqInput,
+  DashboardResponse, IdentifyResponse, Invitation, MeResponse, Membership, MemberInvite, Notification,
+  OpenRfqInput, OrgMember, OrgPolicyDefaults, OrgRole, ParseResponse, PurchaseOrder, PurchaseOrderV2,
+  RfqSummary, SupplierRfqViewV2, AuditEntry,
 } from "@/lib/contract";
 
 export class ApiRequestError extends Error {
@@ -26,17 +28,48 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const post = <T>(path: string, data?: unknown) => call<T>(path, { method: "POST", body: JSON.stringify(data ?? {}) });
+const put = <T>(path: string, data?: unknown) => call<T>(path, { method: "PUT", body: JSON.stringify(data ?? {}) });
+const patch = <T>(path: string, data?: unknown) => call<T>(path, { method: "PATCH", body: JSON.stringify(data ?? {}) });
 
 export const api = {
-  buyerSession: () => post<{ ok: true }>("/buyer/session"),
+  // identity + orgs
+  me: () => call<MeResponse>("/me"),
+  setActiveOrg: (orgId: string) => post<Membership>("/me/active-org", { orgId }),
+  createOrg: (name: string) => post<Membership>("/orgs", { name }),
+  members: () => call<OrgMember[]>("/orgs/members"),
+  inviteMember: (email: string, role: OrgRole) => post<MemberInvite>("/orgs/members/invites", { email, role }),
+  acceptInvite: (token: string) => post<Membership>("/orgs/members/accept", { token }),
+  updateMemberRole: (userId: string, role: OrgRole) => patch<OrgMember>(`/orgs/members/${userId}`, { role }),
+  orgPolicy: () => call<OrgPolicyDefaults>("/orgs/policy"),
+  saveOrgPolicy: (p: OrgPolicyDefaults) => put<OrgPolicyDefaults>("/orgs/policy", p),
+  // dashboard + notifications
+  dashboard: () => call<DashboardResponse>("/dashboard"),
+  notifications: (unread = false) => call<{ items: Notification[]; unreadCount: number }>(`/notifications${unread ? "?unread=1" : ""}`),
+  markRead: (ids?: string[]) => post<{ unreadCount: number }>("/notifications/read", ids ? { ids } : {}),
+  audit: (rfqId?: string) => call<AuditEntry[]>(`/audit${rfqId ? `?rfqId=${encodeURIComponent(rfqId)}` : ""}`),
+  // procurement
   listRfqs: () => call<RfqSummary[]>("/rfqs"),
   parse: (text: string) => post<ParseResponse>("/requests/parse", { text }),
   createRfq: (input: CreateRfqInput) => post<{ id: string }>("/rfqs", input),
-  getRfq: (id: string) => call<BuyerRfqView>(`/rfqs/${id}`),
+  getRfq: (id: string) => call<BuyerRfqViewV2>(`/rfqs/${id}`),
   candidates: (id: string) => call<CandidatesResponse>(`/rfqs/${id}/candidates`),
+  identify: (id: string, input: { domain?: string; name?: string }) => post<IdentifyResponse>(`/rfqs/${id}/candidates/identify`, input),
   openRfq: (id: string, input: OpenRfqInput) => post<{ closesAt: string; invitations: Invitation[] }>(`/rfqs/${id}/open`, input),
-  approve: (id: string, bidVersionId: string) => post<PurchaseOrder>(`/rfqs/${id}/approve`, { bidVersionId }),
+  recommend: (id: string, bidVersionId: string, note?: string) => post<Approval>(`/rfqs/${id}/recommend`, { bidVersionId, note }),
+  approvals: (status?: "PENDING" | "APPROVED" | "REJECTED") => call<Approval[]>(`/approvals${status ? `?status=${status}` : ""}`),
+  decide: (id: string, decision: "APPROVE" | "REJECT", comment?: string) => post<{ approval: Approval; order: PurchaseOrder | null }>(`/approvals/${id}/decision`, { decision, comment }),
+  orders: () => call<PurchaseOrderV2[]>("/orders"),
+  // supplier (registration-free invitation session)
   redeem: (token: string) => post<{ rfqId: string }>("/invites/redeem", { token }),
-  supplierRfq: () => call<SupplierRfqView>("/supplier/rfq"),
+  supplierRfq: () => call<SupplierRfqViewV2>("/supplier/rfq"),
   submitBid: (bid: BidSubmission) => post<BidReceipt>("/supplier/bids", bid),
+  acknowledgeOrder: () => post<PurchaseOrderV2>("/supplier/orders/acknowledge"),
 };
+
+/** Route the browser for auth/onboarding errors. Returns true if it navigated. */
+export function handleAuthError(e: unknown): boolean {
+  if (!(e instanceof ApiRequestError) || typeof window === "undefined") return false;
+  if (e.status === 401) { window.location.assign(`/sign-in?next=${encodeURIComponent(window.location.pathname)}`); return true; }
+  if (e.code === "NO_ACTIVE_ORG") { window.location.assign("/onboarding"); return true; }
+  return false;
+}

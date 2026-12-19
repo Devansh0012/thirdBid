@@ -5,13 +5,13 @@ import { body, validate, withErrors } from "@/server/http";
 import { createRfq, listRfqs } from "@/server/rfqs";
 
 export function GET(request: NextRequest) {
-  return withErrors(() => Response.json(listRfqs(requireBuyer(request))));
+  return withErrors(async () => Response.json(await listRfqs(await requireBuyer(request))));
 }
 
 export function POST(request: NextRequest) {
   return withErrors(async () => {
-    const owner = requireBuyer(request);
+    const owner = await requireBuyer(request, "rfq.write");
     const input = validate(CreateRfqSchema, await body(request));
-    return Response.json(createRfq(owner, input), { status: 201 });
+    return Response.json(await createRfq(owner, input), { status: 201 });
   });
 }

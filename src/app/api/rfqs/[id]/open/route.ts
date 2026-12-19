@@ -6,8 +6,8 @@ import { openRfq } from "@/server/rfqs";
 
 export function POST(request: NextRequest, context: RfqContext) {
   return withErrors(async () => {
-    const owner = requireBuyer(request);
+    const owner = await requireBuyer(request, "rfq.write");
     const input = validate(OpenRfqSchema, await body(request));
-    return Response.json(openRfq((await context.params).id, owner, input));
+    return Response.json(await openRfq((await context.params).id, owner, input));
   });
 }

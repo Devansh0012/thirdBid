@@ -1,14 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 import type { z } from "zod";
-import { ERROR_STATUS, type ErrorCode } from "@/lib/contract";
+import { ERROR_STATUS_V2, type ErrorCodeV2 } from "@/lib/contract";
 
 export type RfqContext = { params: Promise<{ id: string }> };
 
 class ApiFailure extends Error {
-  constructor(readonly code: ErrorCode, message: string) { super(message); }
+  constructor(readonly code: ErrorCodeV2, message: string) { super(message); }
 }
 
-export function fail(code: ErrorCode, message: string): never {
+export function fail(code: ErrorCodeV2, message: string): never {
   throw new ApiFailure(code, message);
 }
 
@@ -19,10 +19,11 @@ export async function withErrors(handler: () => Response | Promise<Response>) {
     return response;
   } catch (error) {
     const known = error instanceof ApiFailure;
+    if (!known && process.env.NODE_ENV === "test") throw error;
     const code = known ? error.code : "INTERNAL_ERROR";
     const message = known ? error.message : "Unable to process request. Please retry.";
     return NextResponse.json({ error: { code, message } }, {
-      status: known ? ERROR_STATUS[error.code] : 500,
+      status: known ? ERROR_STATUS_V2[error.code] : 500,
       headers: { "Cache-Control": "private, no-store" },
     });
   }

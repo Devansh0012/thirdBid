@@ -2,29 +2,60 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { POST as session } from "@/app/api/buyer/session/route";
+import { afterAll, beforeAll, afterEach, beforeEach, expect, it, vi } from "vitest";
+import { GET as me } from "@/app/api/me/route";
+import { randomUUID } from "node:crypto";
+import { database } from "./pglite";
+import { setTestAuth } from "@/server/buyer";
 import { GET as list, POST as create } from "@/app/api/rfqs/route";
 import { GET as view } from "@/app/api/rfqs/[id]/route";
 import { POST as open } from "@/app/api/rfqs/[id]/open/route";
-import { POST as approve } from "@/app/api/rfqs/[id]/approve/route";
+import { POST as recommend } from "@/app/api/rfqs/[id]/recommend/route";
+import { POST as decide } from "@/app/api/approvals/[id]/decision/route";
 import { POST as redeem } from "@/app/api/invites/redeem/route";
 import { GET as own } from "@/app/api/supplier/rfq/route";
 import { POST as submit } from "@/app/api/supplier/bids/route";
 import type { BidReceipt, Invitation } from "@/lib/contract";
-import { db } from "@/server/db";
+import { db, setTestDb } from "@/server/db";
 import { bid, policy } from "./fixture";
 
-beforeEach(() => {
-  vi.stubEnv("THIRDBID_DB", ":memory:");
-  vi.useFakeTimers({ toFake: ["Date"] });
+const directory = mkdtempSync(join(tmpdir(),"thirdbid-test-"));
+let store: Awaited<ReturnType<typeof database>>;
+const org = randomUUID(), orbit = randomUUID();
+const users = {manager:randomUUID(),admin:randomUUID(),finance:randomUUID(),other:randomUUID()};
+const manager = "test=manager";
+const finance = "test=finance";
+const admin = "test=admin";
+const other = "test=other";
+beforeAll(async () => {
+  store = await database(directory);
+  setTestDb(store.db);
+  setTestAuth(async request => {
+    const name = request.cookies.get("test")?.value as keyof typeof users;
+    return users[name] ? {id:users[name],email:name+"@example.org",fullName:null} : null;
+  });
+  await db().query("INSERT INTO organizations VALUES ($1,'Acme','acme'),($2,'Orbit','orbit')",[org,orbit]);
+  for (const [name,id] of Object.entries(users)) {
+    await db().query("INSERT INTO auth.users VALUES ($1)",[id]);
+    await db().query("INSERT INTO profiles(id,email) VALUES ($1,$2)",[id,name+"@example.org"]);
+    const role = name==="admin" ? "ORGANIZATION_ADMIN" : name==="finance" ? "FINANCE_APPROVER" : "PROCUREMENT_MANAGER";
+    await db().query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,$3)",[name==="other" ? orbit : org,id,role]);
+  }
+},120000);
+afterAll(async () => {
+  await store?.pg.close();
+  rmSync(directory,{recursive:true,force:true});
+},30000);
+beforeEach(async () => {
+  await db().query("TRUNCATE procurement_requests,suppliers,notifications,audit_logs CASCADE");
+  vi.useFakeTimers({toFake:["Date"]});
   vi.setSystemTime(new Date("2026-12-19T08:00:00Z"));
 });
-afterEach(() => {
-  db().close();
-  vi.useRealTimers();
-  vi.unstubAllEnvs();
-});
+afterEach(() => { vi.useRealTimers(); });
+
+function decision(id:string, who=finance, choice="APPROVE") {
+  return decide(request(who,{decision:choice}),{params:Promise.resolve({id})});
+}
 
 function request(cookie = "", data?: unknown, query = "") {
   return new NextRequest("http://localhost/api/test" + query, {
@@ -48,14 +79,14 @@ async function error(response: Response, status: number, code: string) {
 
 const suppliers = ["Alpha", "Beta", "Gamma"].map(name => ({ name, source: "fictional", domain: name + ".example" }));
 async function draft() {
-  const buyer = cookie(await session(request("", {})));
+  const buyer = manager;
   const created = await create(request(buyer, { title: "Laptops", policy }));
   expect(created.status).toBe(201);
   const { id } = await created.json();
   const context = { params: Promise.resolve({ id }) };
   return { buyer, context, id, read: () => view(request(buyer), context),
     start: (entries = suppliers) => open(request(buyer, { durationSeconds: 45, suppliers: entries }), context),
-    order: (bidVersionId: string) => approve(request(buyer, { bidVersionId }), context) };
+    order: (bidVersionId: string) => recommend(request(buyer, { bidVersionId }), context) };
 }
 
 async function setup() {
@@ -84,19 +115,18 @@ async function three(tie = false) {
   return { ...round, a, b, first };
 }
 
-it("returns the typed buyer success response and reuses the owner session", async () => {
-  const response = await session(request("", {}));
-  expect(await response.json()).toEqual({ ok: true });
-  const repeated = await session(request(cookie(response), {}));
-  expect(await repeated.json()).toEqual({ ok: true });
-  expect(db().prepare("SELECT count(*) AS n FROM buyers").get()).toEqual({ n: 1 });
+it("reuses the verified profile across calls", async () => {
+  const response = await me(request(manager));
+  expect(await response.json()).toMatchObject({user:{id:users.manager},activeOrgId:org});
+  expect(await (await me(request(manager))).json()).toMatchObject({user:{id:users.manager},activeOrgId:org});
+  expect(await db().query("SELECT count(*)::int AS n FROM profiles WHERE id=$1",[users.manager])).toEqual([{n:1}]);
 });
 
 it("02 rolls back duplicate identities and allows corrected opening only once", async () => {
   const round = await draft();
   await error(await round.start([...suppliers, { name: "Other", source: "manual", domain: "https://www.alpha.example/" }]), 409, "DUPLICATE_SUPPLIER");
   await error(await round.start([...suppliers, { name: " BETA ", source: "manual", domain: "" }]), 409, "DUPLICATE_SUPPLIER");
-  expect(db().prepare("SELECT count(*) AS n FROM invitations").get()).toEqual({ n: 0 });
+  expect((await db().query("SELECT count(*)::int AS n FROM supplier_invitations"))[0]).toEqual({ n: 0 });
   expect((await round.start()).status).toBe(200);
   await error(await round.start(), 409, "RFQ_NOT_DRAFT");
 });
@@ -112,10 +142,11 @@ it("03 exposes only aggregate activity to the owner before close", async () => {
   expect(data).toEqual({
     id: round.id, title: "Laptops", state: "OPEN", policy, serverNow: expect.any(String),
     opensAt: expect.any(String), closesAt: round.closesAt, invitedCount: 3, respondedCount: 1,
+    approval:null,order:null,createdBy:{userId:users.manager,email:"manager@example.org"},
     suppliers: suppliers.map(s => ({ ...s, domain: s.domain.toLowerCase(), supplierId: expect.any(String), responded: null })),
   });
-  const stranger = cookie(await session(request("", {})));
-  await error(await view(request(stranger), round.context), 403, "FORBIDDEN");
+  const stranger = other;
+  await error(await view(request(stranger), round.context), 404, "NOT_FOUND");
   expect(await (await list(request(stranger))).json()).toEqual([]);
   expect(await (await list(request(round.buyer))).json()).toEqual([{
     id: round.id, title: "Laptops", state: "OPEN", opensAt: data.opensAt, closesAt: data.closesAt, createdAt: expect.any(String),
@@ -140,7 +171,7 @@ it("invitation is redeemed once, stored as a digest, and expires at close", asyn
   const invitation = round.invitations[0]!;
   expect(invitation.url === "/invite#token=" + invitation.token).toBe(true);
   const a = await round.login(0);
-  const stored = JSON.stringify(db().prepare("SELECT * FROM invitations").all());
+  const stored = JSON.stringify(await db().query("SELECT * FROM supplier_invitations"));
   expect(stored.includes(invitation.token) || stored.includes(a.split("=")[1]!)).toBe(false);
   await error(await redeem(request("", { token: invitation.token })), 409, "INVITE_USED");
   round.close();
@@ -153,7 +184,7 @@ it("07 holds when only two suppliers qualify", async () => {
   const data = await (await round.read()).json();
   expect(data.decision).toMatchObject({ status: "HOLD", eligibleCount: 2, reasons: ["INSUFFICIENT_ELIGIBLE"] });
   await error(await round.order(data.results[1].latest.id), 409, "APPROVAL_BLOCKED");
-  expect(db().prepare("SELECT count(*) AS n FROM orders").get()).toEqual({ n: 0 });
+  expect((await db().query("SELECT count(*)::int AS n FROM purchase_orders"))[0]).toEqual({ n: 0 });
 });
 
 it("11 rejects stale revisions and writes exactly at close without changing receipts", async () => {
@@ -183,12 +214,15 @@ it("05–06,13 keeps both versions, recommends only the latest and persists one 
   expect(closed.results[0].versions).toEqual([round.first, revised]);
   expect(closed.decision).toMatchObject({ status: "RECOMMENDED", eligibleCount: 3, bidVersionId: revised.id });
   await error(await round.order(round.first.id), 409, "APPROVAL_BLOCKED");
-  const responses = await Promise.all([round.order(revised.id), round.order(revised.id)]);
-  const [one, two] = await Promise.all(responses.map(r => r.json()));
+  const pending = await (await round.order(revised.id)).json();
+  expect(pending.status).toBe("PENDING");
+  expect(await (await round.order(revised.id)).json()).toEqual(pending);
+  const responses = await Promise.all([decision(pending.id), decision(pending.id)]);
+  const [one, two] = await Promise.all(responses.map(async r => (await r.json()).order));
   expect(one).toMatchObject({ sandbox: true, revision: 2, bidVersionId: revised.id, totalPaise: 520_000_000, advancePaise: 156_000_000 });
   expect(two).toEqual(one);
   expect(one.poNumber).toMatch(/^SANDBOX-PO-[A-F0-9]{8}$/);
-  expect(db().prepare("SELECT count(*) AS n FROM orders").get()).toEqual({ n: 1 });
+  expect((await db().query("SELECT count(*)::int AS n FROM purchase_orders"))[0]).toEqual({ n: 1 });
   expect(await (await round.read()).json()).toMatchObject({ state: "ORDERED", order: one });
   expect((await (await own(request(round.a))).json()).order).toEqual(one);
   expect((await (await own(request(round.b))).json()).order).toBeNull();
@@ -205,28 +239,24 @@ it("rejects malformed or client-computed values before storing anything", async 
 });
 
 it("reopens a file-backed database with sessions, revisions and the same approved PO", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "thirdbid-test-"));
-  vi.stubEnv("THIRDBID_DB", join(directory, "thirdbid.db"));
-  try {
+
     const round = await three();
     const revised = await offer(round.a, 30, bid.unitPricePaise, 1);
     round.close();
-    const response = await round.order(revised.id);
+    const pending = await (await round.order(revised.id)).json();
+    const response = await decision(pending.id);
     expect(response.status).toBe(200);
-    const order = await response.json();
-    db().close();
+    const {order} = await response.json();
+    await store.pg.close();
+    store = await database(directory,true);
+    setTestDb(store.db);
     const receipt = await (await own(request(round.a))).json();
     expect(receipt.versions).toEqual([round.first, revised]);
     expect(receipt.order).toEqual(order);
-    expect(await (await round.order(revised.id)).json()).toEqual(order);
+    expect((await (await decision(pending.id)).json()).order).toEqual(order);
     vi.setSystemTime(new Date(Date.parse(round.closesAt) + 8 * 86400000));
     await error(await own(request(round.a)), 403, "FORBIDDEN");
-  } finally {
-    db().close();
-    vi.stubEnv("THIRDBID_DB", ":memory:");
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
+},120000);
 
 it("02 rejects two different names with the exact same domain", async () => {
   const round = await draft();
@@ -236,4 +266,106 @@ it("02 rejects two different names with the exact same domain", async () => {
   ]);
   await error(response, 409, "DUPLICATE_SUPPLIER");
   expect(await (await round.read()).json()).toMatchObject({ state: "DRAFT", invitedCount: 0 });
+});
+
+import { GET as dashboard } from "@/app/api/dashboard/route";
+import { GET as audit } from "@/app/api/audit/route";
+import { GET as approvals } from "@/app/api/approvals/route";
+import { GET as orders } from "@/app/api/orders/route";
+import { GET as notices } from "@/app/api/notifications/route";
+import { POST as markRead } from "@/app/api/notifications/read/route";
+import { POST as acknowledge } from "@/app/api/supplier/orders/acknowledge/route";
+import { POST as invite } from "@/app/api/orgs/members/invites/route";
+import { POST as accept } from "@/app/api/orgs/members/accept/route";
+import { PATCH as role } from "@/app/api/orgs/members/[userId]/route";
+import { PUT as policyUpdate } from "@/app/api/orgs/policy/route";
+
+it("isolates sealed activity, recommendations, decisions, orders and notifications by tenant", async () => {
+  const round = await three();
+  const revised = await offer(round.a,30,bid.unitPricePaise,1);
+  expect((await (await dashboard(request(manager))).json()).policy).toEqual({quotesTotal:0,ineligibleQuotes:0,revisionsAfterFinding:0});
+  const early = await (await notices(request(manager))).json();
+  expect(early.items.filter((n:{kind:string})=>n.kind==="QUOTE_RECEIVED")).toHaveLength(3);
+  expect(JSON.stringify(early)).not.toMatch(/Alpha|520000000|INELIGIBLE/);
+  expect(JSON.stringify(await (await audit(request(admin))).json())).not.toContain("QUOTE_RECEIVED");
+  await error(await create(request(finance,{title:"Blocked",policy})),403,"FORBIDDEN");
+  await error(await create(request(round.a,{title:"Blocked",policy})),401,"UNAUTHENTICATED");
+  await error(await create(request(manager+"; tb_org="+orbit,{title:"Blocked",policy})),409,"NO_ACTIVE_ORG");
+  await error(await audit(request(manager)),403,"FORBIDDEN");
+  round.close();
+  const pending = await (await round.order(revised.id)).json();
+  const notice = await (await notices(request(finance))).json();
+  expect(notice).toMatchObject({unreadCount:1,items:[{kind:"APPROVAL_REQUESTED"}]});
+  expect(await (await markRead(request(finance,{ids:[notice.items[0].id]}))).json()).toEqual({unreadCount:0});
+  expect(await (await approvals(request(other))).json()).toEqual([]);
+  await error(await decision(pending.id,manager),403,"FORBIDDEN");
+  await db().query("UPDATE organization_members SET role='FINANCE_APPROVER' WHERE user_id=$1",[users.other]);
+  try {
+    await error(await decision(pending.id,other),404,"NOT_FOUND");
+    expect((await (await decision(pending.id)).json()).order.status).toBe("ISSUED");
+    expect(await (await orders(request(other))).json()).toEqual([]);
+    expect(await (await audit(request(other))).json()).toEqual([]);
+    expect((await (await dashboard(request(other))).json()).spend.orderedTotalPaise).toBe(0);
+    expect(await (await dashboard(request(manager))).json()).toMatchObject({
+      counts:{ordered:1,pendingApprovals:0,unacknowledgedOrders:1}, spend:{orderedTotalPaise:520000000},
+      policy:{quotesTotal:3,revisionsAfterFinding:1,ineligibleQuotes:0},
+    });
+    await error(await acknowledge(request(round.b,{})),404,"NOT_FOUND");
+    const ack = await (await acknowledge(request(round.a,{}))).json();
+    expect(ack.status).toBe("ACKNOWLEDGED");
+    expect(await (await acknowledge(request(round.a,{}))).json()).toEqual(ack);
+    expect((await (await dashboard(request(manager))).json()).counts.unacknowledgedOrders).toBe(0);
+  } finally {
+    await db().query("UPDATE organization_members SET role='PROCUREMENT_MANAGER' WHERE user_id=$1",[users.other]);
+  }
+});
+
+it("enforces self-approval in the route and database, permits rejection and fresh recommendation", async () => {
+  const round = await three();
+  const revised = await offer(round.a,30,bid.unitPricePaise,1);
+  round.close();
+  const pending = await (await recommend(request(admin,{bidVersionId:revised.id}),round.context)).json();
+  await error(await decision(pending.id,admin),403,"SELF_APPROVAL");
+  await expect(db().query("UPDATE approvals SET status='APPROVED',decided_at=now(),decided_by=requested_by WHERE id=$1",[pending.id]))
+    .rejects.toMatchObject({code:"23514"});
+  expect(await (await decision(pending.id,finance,"REJECT")).json()).toMatchObject({approval:{status:"REJECTED"},order:null});
+  await error(await decision(pending.id),409,"APPROVAL_NOT_PENDING");
+  const next = await (await round.order(revised.id)).json();
+  expect(next.id).not.toBe(pending.id);
+  expect(next.status).toBe("PENDING");
+});
+
+it("blocks anon and authenticated access to sealed tables via grants and RLS", async () => {
+  await three();
+  for (const principal of ["anon","authenticated"]) {
+    for (const table of ["supplier_invitations","quotations","quotation_revisions","approvals","purchase_orders","audit_logs"]) {
+      await expect(db().tx(async sql => {
+        await sql.query("SET LOCAL ROLE "+principal);
+        await sql.query("SELECT * FROM "+table);
+      })).rejects.toMatchObject({code:"42501"});
+    }
+    await db().tx(async sql => {
+      await sql.query("GRANT SELECT ON quotation_revisions TO "+principal);
+      await sql.query("SET LOCAL ROLE "+principal);
+      expect(await sql.query("SELECT * FROM quotation_revisions")).toEqual([]);
+      await sql.query("RESET ROLE");
+      await sql.query("REVOKE SELECT ON quotation_revisions FROM "+principal);
+    });
+  }
+});
+
+it("restricts membership, policy and invite acceptance, including last-admin removal", async () => {
+  const input = {email:"other@example.org",role:"FINANCE_APPROVER"};
+  await error(await invite(request(manager,input)),403,"FORBIDDEN");
+  await error(await policyUpdate(request(manager,{financeApprovalRequired:true})),403,"FORBIDDEN");
+  expect(await (await policyUpdate(request(admin,{financeApprovalRequired:true,maxAdvancePercent:20}))).json())
+    .toEqual({financeApprovalRequired:true,maxAdvancePercent:20});
+  await error(await role(request(admin,{role:"PROCUREMENT_MANAGER"}),{params:Promise.resolve({userId:users.admin})}),409,"LAST_ADMIN");
+  const invitation = await (await invite(request(admin,input))).json();
+  const token = invitation.url.split("#token=")[1];
+  await error(await accept(request(manager,{token})),403,"INVITE_EMAIL_MISMATCH");
+  const accepted = await accept(request(other,{token}));
+  expect(await accepted.json()).toMatchObject({orgId:org,role:input.role});
+  await error(await accept(request(other,{token})),409,"INVITE_USED");
+  await db().query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2",[org,users.other]);
 });

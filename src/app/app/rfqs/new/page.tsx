@@ -1,8 +1,9 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { Button, Card, ErrorBanner, Field, Shell, cx, inputCls } from "@/components/ui";
-import { api } from "@/lib/api-client";
+import { useSession } from "@/components/app-shell";
+import { Button, Card, ErrorBanner, Field, cx, inputCls } from "@/components/ui";
+import { api, handleAuthError } from "@/lib/api-client";
 import { PolicySchema, type ParseResponse, type Policy } from "@/lib/contract";
 import { formatINR, rupeesInputToPaise } from "@/lib/format";
 
@@ -28,16 +29,20 @@ export default function NewRequest() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [defaults, setDefaults] = useState<Partial<Policy> | null>(null);
 
-  useEffect(() => { api.buyerSession().catch(() => {}); }, []);
+  const { can } = useSession();
+  useEffect(() => {
+    if (!can("rfq.write")) router.replace("/app/rfqs");
+    api.orgPolicy().then((d) => setDefaults(d)).catch(() => {});
+  }, [can, router]);
 
   async function onParse() {
     setBusy(true); setError(null);
     try {
-      await api.buyerSession(); // ensure the owner session exists even if the page loaded moments ago
       const r = await api.parse(text);
       setParsed(r);
-      const f = r.fields;
+      const f = { ...Object.fromEntries(Object.entries(defaults ?? {}).filter(([k]) => r.missing.includes(k as keyof Policy))), ...r.fields } as Partial<Policy>;
       setForm({
         title: r.title ?? "",
         itemDescription: f.itemDescription ?? "",
@@ -51,7 +56,7 @@ export default function NewRequest() {
         minEligibleSuppliers: f.minEligibleSuppliers?.toString() ?? "",
       });
       setConfirmed(false);
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { if (!handleAuthError(e)) setError((e as Error).message); } finally { setBusy(false); }
   }
 
   const maxTotalPaise = rupeesInputToPaise(form.maxTotalRupees);
@@ -78,7 +83,7 @@ export default function NewRequest() {
     try {
       const title = form.title.trim() || `${check.data.quantity} × ${check.data.itemDescription}`.slice(0, 120);
       const { id } = await api.createRfq({ title, policy: check.data });
-      router.push(`/buyer/rfq/${id}`);
+      router.push(`/app/rfqs/${id}`);
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }
 
@@ -87,7 +92,7 @@ export default function NewRequest() {
   const ring = (k: keyof Policy) => cx(inputCls, missing.has(k) && "border-amber-400 bg-amber-50");
 
   return (
-    <Shell role="buyer">
+    <>
       <h1 className="text-2xl font-bold tracking-tight">New request for quotation</h1>
       <p className="mb-6 text-sm text-slate-600">Describe the purchase. ThirdBid suggests the fields; you confirm the rules before any supplier is invited.</p>
       <div className="grid gap-6 lg:grid-cols-5">
@@ -100,7 +105,7 @@ export default function NewRequest() {
           <p className="mt-3 text-xs text-slate-500">Your text is treated as data. Nothing in it can approve an order or change a rule without you.</p>
         </Card>
 
-        <Card title="2 · Confirm rules" className="lg:col-span-3" action={parsed && <span className="text-xs text-slate-500">Extracted by rules · {parsed.missing.length} missing</span>}>
+        <Card title="2 · Confirm rules" className="lg:col-span-3" action={parsed && <span className="text-xs text-slate-500">{parsed.method === "model" ? "Extracted by AI, evidence-checked" : "Extracted by rules"} · {parsed.missing.length} missing{defaults ? " · org defaults applied to gaps" : ""}</span>}>
           {!parsed && <p className="text-sm text-slate-500">Extract fields from your description to review them here.</p>}
           {parsed && (
             <div className="space-y-4">
@@ -143,6 +148,6 @@ export default function NewRequest() {
           {!parsed && <ErrorBanner error={error} />}
         </Card>
       </div>
-    </Shell>
+    </>
   );
 }

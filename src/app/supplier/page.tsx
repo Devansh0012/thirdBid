@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button, Card, Countdown, EligibilityBadge, ErrorBanner, Field, FindingsList, Shell, Stat, cx, inputCls, useServerClock } from "@/components/ui";
 import { api, ApiRequestError } from "@/lib/api-client";
-import type { BidReceipt, BidVersion, SupplierRfqView } from "@/lib/contract";
+import type { BidReceipt, BidVersion, SupplierRfqViewV2 as SupplierRfqView } from "@/lib/contract";
 import { formatDate, formatINR, formatIST, formatLakh, rupeesInputToPaise } from "@/lib/format";
 
 type Tri = "yes" | "no" | "";
@@ -44,6 +44,7 @@ export default function SupplierPage() {
   const [editing, setEditing] = useState(true);
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<BidReceipt | null>(null);
+  const [acking, setAcking] = useState(false);
   const [baseRev, setBaseRev] = useState(0); // revision the form was started from; server rejects if stale
   const [, setSessionKey] = useState<string | null>(null);
 
@@ -113,6 +114,13 @@ export default function SupplierPage() {
           <p className="mt-1 font-mono text-xl font-bold">{view.order.poNumber}</p>
           <p className="text-sm text-slate-700">{formatINR(view.order.totalPaise)} · revision {view.order.revision} · {view.order.advancePercent}% advance ({formatLakh(view.order.advancePaise)}) · approved {formatIST(view.order.approvedAt)}</p>
           <p className="mt-1 text-xs text-slate-500">Sandbox only. No money moves and no real order is placed.</p>
+          {view.order.status === "ACKNOWLEDGED" ? (
+            <p className="mt-3 inline-flex rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">✓ You acknowledged this order · {formatIST(view.order.acknowledgedAt)}</p>
+          ) : (
+            <Button className="mt-3" disabled={acking} onClick={async () => { setAcking(true); setError(null); try { await api.acknowledgeOrder(); await load(false); } catch (e) { setError((e as Error).message); } finally { setAcking(false); } }}>
+              {acking ? "Acknowledging…" : "Acknowledge purchase order"}
+            </Button>
+          )}
         </Card>
       )}
 

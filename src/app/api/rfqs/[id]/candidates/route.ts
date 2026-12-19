@@ -5,9 +5,9 @@ import { withErrors, type RfqContext } from "@/server/http";
 
 export function GET(request: NextRequest, context: RfqContext) {
   return withErrors(async () => {
-    const buyer = requireBuyer(request);
+    const buyer = await requireBuyer(request, "rfq.write");
     const { id } = await context.params;
-    const policy = getBuyerRfqPolicy(id, buyer);
+    const policy = await getBuyerRfqPolicy(id, buyer);
     return Response.json(await discoverCandidates(policy));
   });
 }

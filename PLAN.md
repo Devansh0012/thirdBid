@@ -1,4 +1,65 @@
-# PLAN — ThirdBid hackathon sprint (19 Dec 2026, IST)
+# PLAN — ThirdBid Phase 2: multi-tenant SaaS (branch `feat/saas-upgrade`)
+
+Lead **nora** (Claude Code) · Backend **maze** (Codex) · Frontend **lava** (Cursor). Contract **v2** frozen 14:05 IST in `src/lib/contract.ts` (additions only; v1 shapes still valid). MVP baseline: commit `945ca6c`, tag `mvp-sqlite-checkpoint`. Human approved Supabase, real auth, Postgres, AI integrations (19 Dec 2026).
+
+## Architecture decisions (v2)
+
+| Decision | Why / trade-off |
+| --- | --- |
+| Still one Next.js app. No microservices. | Same deploy unit; the existing evaluator and UI carry over. |
+| **Supabase Auth** (email + password) through `@supabase/ssr` cookies. `src/middleware.ts` refreshes the session and redirects signed-out users away from `/app/**`. Server routes resolve the user with `supabase.auth.getUser()` (verified call), never trusting client claims. | Persistent sessions with refresh are built in. |
+| **Postgres via `pg` on the server** (`DATABASE_URL`, session pooler) for all app data. Transactions use `BEGIN … SELECT … FOR UPDATE`. One `Db` interface `{ query, tx }`, with PGlite in tests. | Real transactions and row locks, and tests run with no credentials. supabase-js is used for auth only. |
+| **RLS enabled on every table.** No anon/authenticated policies on bid, invitation, approval, order or audit tables, so PostgREST and Realtime return nothing. Only `profiles`, `organization_members` and `notifications` get self-row SELECT policies. Bid tables are excluded from the `supabase_realtime` publication. | Sealed bids stay hidden even from a user holding the anon key plus their JWT. A DB superuser can still read prices (documented in SECURITY.md). |
+| Tenant isolation on the server: every query filters by `org_id` from the validated active-org membership. Cross-org lookups return 404/403. | Defense in depth with RLS. |
+| Roles: `ORGANIZATION_ADMIN`, `PROCUREMENT_MANAGER`, `FINANCE_APPROVER` (memberships). `SUPPLIER` = registration-free invitation session (unchanged MVP flow). Matrix = `PERMISSIONS` in contract. | Suppliers still need no account. |
+| Award flow: manager **recommends** (must equal `decide()` result) → PENDING approval + notifications to finance → finance **APPROVE/REJECT** → PO in the same transaction → supplier **acknowledges**. DB `CHECK (decided_by <> requested_by)` + app 403 SELF_APPROVAL. | Separation of duties enforced in two layers. |
+| DB guarantees: `UNIQUE(purchase_orders.request_id)`, partial unique index for one PENDING approval per request, `UNIQUE(quotation_id, revision)`, `UNIQUE(request_id, supplier_id)` on invitations, `UNIQUE(org_id, norm_key)` on suppliers, money in `bigint` paise with `CHECK > 0`. | One PO per request even under concurrent requests from separate processes. |
+| AI: OpenAI structured output proposes fields + evidence; the buyer confirms; falls back to the rules parser. A model never sets policy or picks a winner. | Messy-data track; safe fallback. |
+| Live updates: 3–5 s polling of `/api/notifications`, `/api/dashboard`, `/api/rfqs/:id`. | No realtime surface exposed to bid data. |
+| Demo credentials: `npm run db:seed` (dev only, `ALLOW_DEV_SEED=1`) creates users through the Supabase Admin API with random passwords and writes them to `.demo-credentials.json` (gitignored, mode 600). Rerunning is idempotent and rotates passwords and supplier links. | No passwords in git. |
+
+## Schema (`supabase/migrations/*.sql`, owner maze)
+
+`profiles`(id = auth.users.id, email, full_name) · `organizations`(id, name, slug UNIQUE) · `organization_members`(org_id, user_id, role, UNIQUE(org_id,user_id)) · `member_invites`(org_id, email, role, token_digest, expires_at, accepted_at) · `procurement_policies`(org_id UNIQUE, defaults jsonb, finance_approval_required) · `procurement_requests`(id, org_id, created_by, title, state, policy_snapshot jsonb frozen at open, opens_at, closes_at) · `procurement_items`(request_id, description, quantity, spec jsonb), one row in the MVP · `suppliers`(org_id, name, domain, norm_key, crustdata_id, source) · `supplier_invitations`(request_id, supplier_id, token_digest, expires_at, redeemed_at, session_digest, session_expires_at) · `quotations`(invitation_id UNIQUE, latest_revision) · `quotation_revisions`(quotation_id, revision, fields jsonb, unit_price_paise, total_paise, advance_percent, advance_paise, eligibility, findings jsonb, submitted_at). Policy findings are consolidated into this jsonb, frozen per revision. · `approvals`(request_id, revision_id, requested_by, note, status, decided_by, decided_at, comment) · `purchase_orders`(po_number UNIQUE, request_id UNIQUE, approval_id UNIQUE, revision_id, total_paise, advance_paise, status, acknowledged_at) · `notifications`(org_id, user_id, kind, title, body, href, read_at) · `audit_logs`(org_id, actor_type, actor_id, action, entity, entity_id, metadata jsonb with no prices before close). Indexes on every FK and `(org_id, state)`, `(user_id, read_at)`.
+
+## API v2 (all `/api`, errors `{error:{code,message}}`, codes in `ERROR_STATUS_V2`)
+
+Kept from v1 (now org-scoped and role-checked): `GET/POST /rfqs`, `GET /rfqs/:id` (returns `BuyerRfqViewV2`), `POST /rfqs/:id/open`, `GET /rfqs/:id/candidates`, `POST /requests/parse`, `POST /invites/redeem`, `GET /supplier/rfq` (`SupplierRfqViewV2`), `POST /supplier/bids`. Removed: `POST /buyer/session`, `POST /rfqs/:id/approve`.
+New: `GET /me`, `POST /me/active-org`, `POST /orgs`, `GET /orgs/members`, `POST /orgs/members/invites`, `POST /orgs/members/accept`, `PATCH /orgs/members/:userId`, `GET|PUT /orgs/policy`, `POST /rfqs/:id/recommend`, `GET /approvals`, `POST /approvals/:id/decision`, `GET /orders`, `POST /supplier/orders/acknowledge`, `GET /notifications`, `POST /notifications/read`, `GET /audit`, `GET /dashboard`.
+
+## Live environment checks (14:35 IST)
+
+- Supabase DB reachable only via the session pooler `aws-1-ap-southeast-2.pooler.supabase.com:5432` (direct host is IPv6-only). `.env.local` updated; original line kept commented, backup `.env.local.bak`.
+- `npm run db:migrate` applied `202612190001_initial.sql`: 15 tables, RLS on all; grants to `authenticated` only SELECT on profiles/organization_members/notifications (policy-filtered); realtime publication has no public tables; publishable key gets 401 on every table via REST.
+- `SUPABASE_SECRET_KEY` rejected by the Auth admin API (401), so the seed cannot run yet.
+- `OPENAI_MODEL=gpt-5-mini` is not available on the account (404); `gpt-5.4-mini` works.
+
+## Ownership (exclusive paths, same working dir, branch `feat/saas-upgrade`)
+
+| Owner | Paths |
+| --- | --- |
+| nora | `src/lib/contract.ts`, `package.json`, lockfile, all root configs, `.env.example`, `PLAN.md`, `AGENTS.md`, `SECURITY.md`, `docs/**`, `src/server/ai/**`, `src/server/parse.ts`, `src/server/discovery.ts`, `src/app/api/requests/**`, `src/app/api/rfqs/[id]/candidates/**`, `tests/lead/**`, `tests/e2e/**` |
+| maze | `supabase/**`, `scripts/**`, `src/middleware.ts`, `src/lib/supabase/server.ts`, `src/server/**` (except nora files), `src/app/api/**` (except nora routes), `tests/server/**` |
+| lava | `src/app/**` pages and layouts (not `api/`), `src/components/**`, `src/lib/api-client.ts`, `src/lib/format.ts`, `src/lib/supabase/client.ts` |
+
+Dependencies: ask nora (only nora runs `npm install`). Nobody runs `next build` or `next dev` except nora (port 3000); use `npm test` / `npm run typecheck`.
+
+## Tasks
+
+| ID | Owner | Depends | Acceptance | Status |
+| --- | --- | --- | --- | --- |
+| S1 | maze | contract v2 | Migrations + `Db` (pg/PGlite) + auth/session helpers + middleware + RBAC + tenant scoping; port existing rfq/supplier/evaluator code to async Postgres **without changing evaluator behavior**; all 23 existing tests still pass (ported to PGlite) | DONE 14:20 |
+| S2 | maze | S1 | Recommend → approval → PO → acknowledge, notifications, audit, dashboard, orders, members/invites, org policy. Tests: cross-org isolation (org B gets 404/403 on org A's RFQ/approval/PO), SUPPLIER and FINANCE cannot write RFQs, self-approval 403 + DB CHECK, concurrent PO creation from 2 separate connections → 1 PO, RLS denies anon/authenticated SELECT on bid tables | DONE: 22 PGlite tests + opt-in real-Postgres 2-connection PO race (`TEST_REAL_PG=1`) |
+| S3 | maze | S1 | `npm run db:migrate`, `npm run db:seed` (idempotent, dev-only): Acme (admin, manager, finance), Orbit (manager), 3 fictional suppliers with invite links, history (closed + ordered + acknowledged RFQs, a pending approval, a hold with a policy violation, notifications); writes `.demo-credentials.json` (0600) | DONE (mock-auth tested); live run BLOCKED on a valid SUPABASE_SECRET_KEY |
+| U1 | lava | contract v2 | Auth screens (sign up/in/out, session-aware header), onboarding (create org / accept invite `/join#token=`), org switcher, protected `/app/**` routes, role-aware nav | built by nora (lava unreachable) |
+| U2 | lava | U1 | Move buyer UI under `/app` (dashboard from `/api/dashboard`, RFQ list/new/detail with **Recommend** instead of Approve), finance approvals dashboard (approve/reject + comment), orders page, notifications bell (poll 5 s), members/policy settings (admin), supplier portal keeps `/invite` → `/supplier` with PO acknowledge. Responsive at 390 px | built by nora (lava unreachable); tsc + next build pass; browser check pending seed |
+| N1 | nora | contract v2 | OpenAI structured extraction with rules fallback + tests (mocked network) | DONE: live `gpt-5.4-mini` OK; model reports amount+unit, code converts to paise (live model mis-scaled ₹60 lakh by 10× before this); numeric disagreements with rules → buyer question |
+| N2 | nora | — | Crustdata live search against real API docs, Identify for known domains, mocked tests | DONE: `POST /company/search` (Bearer + x-api-version 2025-11-01) live → 8 Indian suppliers; Identify wired to manual add |
+| N3 | nora | S1–U2 | Integration, review, multi-session E2E (manager → 3 suppliers → recommend → finance notified → approve → PO → supplier ack → dashboards) in headless Chrome against Supabase | todo |
+
+---
+
+# Phase 1 record — ThirdBid hackathon MVP (19 Dec 2026, IST)
 
 Lead: **nora** (Claude Code). Backend: **maze** (Codex). Frontend: **lava** (Cursor). Contract: **v1** (`src/lib/contract.ts`).
 

@@ -210,3 +210,122 @@ export type ApiError = { error: { code: ErrorCode; message: string; details?: un
 // ---------- Session cookies (httpOnly, set by server) ----------
 export const BUYER_COOKIE = "tb_buyer"; // created by POST /api/buyer/session
 export const SUPPLIER_COOKIE = "tb_supplier"; // created by POST /api/invites/redeem; one supplier per browser profile
+
+// =====================================================================
+// Contract v2 — multi-tenant SaaS (Supabase Auth + Postgres). Frozen 14:05 IST.
+// All v1 shapes above remain valid. Additions only; ask nora to change.
+// bigint paise columns MUST be converted to JS number at the DB boundary.
+// =====================================================================
+
+export const CONTRACT_VERSION_V2 = "v2";
+
+export const OrgRole = z.enum(["ORGANIZATION_ADMIN", "PROCUREMENT_MANAGER", "FINANCE_APPROVER"]);
+export type OrgRole = z.infer<typeof OrgRole>;
+/** SUPPLIER is not an org membership: it is the principal of a registration-free invitation session. */
+export type PrincipalRole = OrgRole | "SUPPLIER";
+
+/** Permission matrix (server is the source of truth; UI uses it only to hide controls). */
+export const PERMISSIONS = {
+  "org.manage": ["ORGANIZATION_ADMIN"],
+  "members.manage": ["ORGANIZATION_ADMIN"],
+  "policy.manage": ["ORGANIZATION_ADMIN"],
+  "rfq.read": ["ORGANIZATION_ADMIN", "PROCUREMENT_MANAGER", "FINANCE_APPROVER"],
+  "rfq.write": ["ORGANIZATION_ADMIN", "PROCUREMENT_MANAGER"], // create, open, choose suppliers
+  "rfq.recommend": ["ORGANIZATION_ADMIN", "PROCUREMENT_MANAGER"],
+  "approval.decide": ["ORGANIZATION_ADMIN", "FINANCE_APPROVER"], // never the recommender (separation of duties)
+  "dashboard.read": ["ORGANIZATION_ADMIN", "PROCUREMENT_MANAGER", "FINANCE_APPROVER"],
+} as const satisfies Record<string, readonly OrgRole[]>;
+export type Permission = keyof typeof PERMISSIONS;
+export const can = (role: OrgRole | null | undefined, p: Permission) => !!role && (PERMISSIONS[p] as readonly OrgRole[]).includes(role);
+
+// ---------- Identity ----------
+export type Membership = { orgId: string; orgName: string; orgSlug: string; role: OrgRole };
+/** GET /api/me — 401 when signed out. */
+export type MeResponse = {
+  user: { id: string; email: string; fullName: string | null };
+  memberships: Membership[];
+  activeOrgId: string | null; // from httpOnly cookie tb_org, validated against memberships
+};
+export const ACTIVE_ORG_COOKIE = "tb_org";
+export const SetActiveOrgSchema = z.object({ orgId: z.string().uuid() }); // POST /api/me/active-org
+
+// ---------- Organizations ----------
+export const CreateOrgSchema = z.object({ name: z.string().min(2).max(80) }); // POST /api/orgs → Membership (caller = ORGANIZATION_ADMIN), sets active org
+export type OrgMember = { userId: string; email: string; fullName: string | null; role: OrgRole; joinedAt: string };
+export const InviteMemberSchema = z.object({ email: z.string().email(), role: OrgRole }); // POST /api/orgs/members/invites (admin)
+export type MemberInvite = { id: string; email: string; role: OrgRole; url: string; expiresAt: string }; // url "/join#token=…" returned once
+export const AcceptMemberInviteSchema = z.object({ token: z.string().min(20) }); // POST /api/orgs/members/accept (signed-in user whose email matches)
+export const UpdateMemberRoleSchema = z.object({ role: OrgRole }); // PATCH /api/orgs/members/:userId (admin; cannot remove last admin)
+
+export const OrgPolicyDefaultsSchema = PolicySchema.partial().extend({
+  financeApprovalRequired: z.boolean(), // true: every award needs FINANCE_APPROVER/ADMIN decision
+});
+export type OrgPolicyDefaults = z.infer<typeof OrgPolicyDefaultsSchema>; // GET/PUT /api/orgs/policy
+
+// ---------- Award + finance approval ----------
+export const RecommendSchema = z.object({ bidVersionId: z.string().min(1), note: z.string().max(500).optional() });
+// POST /api/rfqs/:id/recommend (rfq.recommend) → Approval (PENDING). Re-evaluates; must equal decide() recommendation. 409 APPROVAL_BLOCKED otherwise; idempotent while PENDING.
+export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
+export type Approval = {
+  id: string; rfqId: string; rfqTitle: string; bidVersionId: string; supplierName: string; revision: number;
+  totalPaise: number; advancePercent: number; advancePaise: number;
+  status: ApprovalStatus; requestedBy: { userId: string; email: string }; requestedAt: string; note: string | null;
+  decidedBy: { userId: string; email: string } | null; decidedAt: string | null; comment: string | null;
+  orderPoNumber: string | null;
+};
+export const DecisionSchema = z.object({ decision: z.enum(["APPROVE", "REJECT"]), comment: z.string().max(500).optional() });
+// GET /api/approvals?status=PENDING (rfq.read) → Approval[]
+// POST /api/approvals/:id/decision (approval.decide) → { approval: Approval; order: PurchaseOrder | null }
+//   403 SELF_APPROVAL when decider == requester. APPROVE creates the PO in the same transaction; retry returns the same PO.
+// POST /api/rfqs/:id/approve is REMOVED in v2 (finance path only).
+
+export type PurchaseOrderStatus = "ISSUED" | "ACKNOWLEDGED";
+export type PurchaseOrderV2 = PurchaseOrder & { status: PurchaseOrderStatus; acknowledgedAt: string | null; approvalId: string };
+// POST /api/supplier/orders/acknowledge (supplier session) → PurchaseOrderV2. Idempotent.
+// GET /api/orders (rfq.read) → PurchaseOrderV2[]
+
+/** BuyerRfqView in v2 additionally carries approval + v2 order. */
+export type BuyerRfqViewV2 = Omit<BuyerRfqView, "order"> & { approval: Approval | null; order: PurchaseOrderV2 | null; createdBy: { userId: string; email: string } };
+export type SupplierRfqViewV2 = Omit<SupplierRfqView, "order"> & { order: PurchaseOrderV2 | null };
+
+// ---------- Notifications + audit ----------
+export type NotificationKind =
+  | "APPROVAL_REQUESTED" | "APPROVAL_DECIDED" | "PO_ISSUED" | "PO_ACKNOWLEDGED"
+  | "RFQ_OPENED" | "RFQ_CLOSED" | "QUOTE_RECEIVED" | "MEMBER_JOINED";
+export type Notification = { id: string; kind: NotificationKind; title: string; body: string; href: string | null; createdAt: string; readAt: string | null };
+// GET /api/notifications?unread=1 → { items: Notification[]; unreadCount: number }
+// POST /api/notifications/read { ids?: string[] } (omit ids = all) → { unreadCount: number }
+// QUOTE_RECEIVED before close carries NO supplier name, price or findings (count only).
+
+export type AuditEntry = { id: string; actor: string; action: string; entity: string; entityId: string; createdAt: string };
+// GET /api/audit?rfqId= (ORGANIZATION_ADMIN, FINANCE_APPROVER) → AuditEntry[]
+
+// ---------- Dashboard (all figures from DB rows) ----------
+export type DashboardResponse = {
+  role: OrgRole;
+  counts: { draft: number; open: number; closed: number; ordered: number; pendingApprovals: number; unacknowledgedOrders: number };
+  spend: { orderedTotalPaise: number; orderedCount: number; last30DaysPaise: number };
+  policy: { revisionsAfterFinding: number; ineligibleQuotes: number; quotesTotal: number }; // closed RFQs only
+  recentRfqs: RfqSummary[];
+  pendingApprovals: Approval[];
+  recentOrders: PurchaseOrderV2[];
+};
+// GET /api/dashboard (dashboard.read)
+
+// ---------- v2 error codes (status) ----------
+export const ERROR_STATUS_V2 = {
+  ...ERROR_STATUS,
+  NO_ACTIVE_ORG: 409, // signed in but no org selected / onboarding required
+  SELF_APPROVAL: 403,
+  APPROVAL_NOT_PENDING: 409,
+  LAST_ADMIN: 409,
+  INVITE_EMAIL_MISMATCH: 403,
+  RATE_LIMITED: 429,
+  INTERNAL_ERROR: 500,
+} as const;
+export type ErrorCodeV2 = keyof typeof ERROR_STATUS_V2;
+
+// POST /api/rfqs/:id/candidates/identify (rfq.write) → IdentifyResponse. Crustdata Company Identify for a manually added supplier.
+export const IdentifySchema = z.object({ domain: z.string().max(200).optional(), name: z.string().max(120).optional() })
+  .refine((v) => !!(v.domain?.trim() || v.name?.trim()), "Provide a domain or name");
+export type IdentifyResponse = { match: { candidate: Candidate; confidence: number } | null }; // null = not found / provider off → add manually
