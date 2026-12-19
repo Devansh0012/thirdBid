@@ -97,7 +97,7 @@ export async function discoverCandidates(
   if (!apiKey) return fallback("live discovery not configured");
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 8000);
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 12000);
   try {
     const res = await (opts.fetchImpl ?? fetch)(`${BASE}/company/search`, {
       method: "POST",

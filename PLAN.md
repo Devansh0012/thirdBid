@@ -34,6 +34,20 @@ New: `GET /me`, `POST /me/active-org`, `POST /orgs`, `GET /orgs/members`, `POST 
 - `SUPABASE_SECRET_KEY` rejected by the Auth admin API (401), so the seed cannot run yet.
 - `OPENAI_MODEL=gpt-5-mini` is not available on the account (404); `gpt-5.4-mini` works.
 
+## Live E2E log (14:50–15:00 IST, production build, real Supabase, headless Chrome, 6 isolated sessions)
+
+- Seed: 4 users (Acme admin/manager/finance, Orbit manager), 3 supplier links; credentials only in `.demo-credentials.json` (0600). Users are `@thirdbid.example`, created pre-confirmed (no email sent).
+- Manager signs in → creates RFQ with live OpenAI extraction (AI, evidence-checked) → live Crustdata candidates shown, none selected; 3 fictional suppliers added manually → opens 45 s round.
+- 3 supplier sessions (390 px, no account) submit; buyer API while open: state OPEN, 3 responded, results/decision absent, no price in payload; supplier cookie on buyer API → 401.
+- A revises 100% → 30%; after close manager recommends with a note → finance bell shows new unread → finance reviews and approves. Manager calling decide → 403 FORBIDDEN.
+- Two concurrent re-approvals → same `SANDBOX-PO-6824A7C9`; exactly 1 PO for the RFQ (₹52,00,000, ₹15.6 lakh upfront).
+- Supplier A acknowledges; B sees no order; manager view flips to "Acknowledged by supplier"; manager notifications include PO_ISSUED, APPROVAL_DECIDED, PO_ACKNOWLEDGED.
+- Orbit manager: Acme RFQ → 404, Acme approval decision → 403, 0 orders, Acme RFQ absent from list.
+- DB-level (rolled-back transactions): self-approval UPDATE rejected by `approvals_check`; second PO for a request rejected by `purchase_orders_request_id_key`.
+- Auth: `?next=` honoured, session shared across tabs and survives reload, sign-out → `/api/me` 401 and `/app/orders` → `/sign-in`.
+- Bugs found and fixed: AI advisory questions blocked saving (gate now only on missing spec); org switcher reloaded on empty value; discovery timeout raised to 12 s; auth moved from `getUser()` (620 ms/request) to local `getClaims()` (ES256 JWKS).
+- Open: latency (dashboard 2.1 s, RFQ detail 3.2 s) → S4. Supabase auth cookie is readable by JS by design of `@supabase/ssr` (no httpOnly); mitigated by no third-party scripts.
+
 ## Ownership (exclusive paths, same working dir, branch `feat/saas-upgrade`)
 
 | Owner | Paths |
@@ -55,7 +69,8 @@ Dependencies: ask nora (only nora runs `npm install`). Nobody runs `next build` 
 | U2 | lava | U1 | Move buyer UI under `/app` (dashboard from `/api/dashboard`, RFQ list/new/detail with **Recommend** instead of Approve), finance approvals dashboard (approve/reject + comment), orders page, notifications bell (poll 5 s), members/policy settings (admin), supplier portal keeps `/invite` → `/supplier` with PO acknowledge. Responsive at 390 px | built by nora (lava unreachable); tsc + next build pass; browser check pending seed |
 | N1 | nora | contract v2 | OpenAI structured extraction with rules fallback + tests (mocked network) | DONE: live `gpt-5.4-mini` OK; model reports amount+unit, code converts to paise (live model mis-scaled ₹60 lakh by 10× before this); numeric disagreements with rules → buyer question |
 | N2 | nora | — | Crustdata live search against real API docs, Identify for known domains, mocked tests | DONE: `POST /company/search` (Bearer + x-api-version 2025-11-01) live → 8 Indian suppliers; Identify wired to manual add |
-| N3 | nora | S1–U2 | Integration, review, multi-session E2E (manager → 3 suppliers → recommend → finance notified → approve → PO → supplier ack → dashboards) in headless Chrome against Supabase | todo |
+| S4 | lilo (Codex, new 15:00) | S1 | Cut DB round trips (DB in Sydney, ~300 ms each): every endpoint < 1 s warm, shapes and authz unchanged. Paths: `src/server/**` except parse/discovery/evaluator/ai, `tests/server/**` (transferred from maze, stale) | in progress |
+| N3 | nora | S1–U2 | Integration, review, multi-session E2E (manager → 3 suppliers → recommend → finance notified → approve → PO → supplier ack → dashboards) in headless Chrome against Supabase | DONE 14:53 live: see log below |
 
 ---
 

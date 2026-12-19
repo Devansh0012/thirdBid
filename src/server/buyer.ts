@@ -14,11 +14,17 @@ export function setTestAuth(fn: Resolver) {
   resolver = fn;
 }
 
+/**
+ * Verify the session JWT locally against the project's ES256 JWKS (cached) via getClaims(), refreshing an
+ * expired session first. Avoids a ~600 ms Auth round trip per request. A session can only exist for a
+ * confirmed email while email confirmation is enabled; anonymous sessions are rejected.
+ */
 async function verified(): Promise<Identity | null> {
-  const { data: { user }, error } = await (await createClient()).auth.getUser();
-  if (error || !user?.email || !user.email_confirmed_at) return null;
-  const name = user.user_metadata.full_name;
-  return { id: user.id, email: user.email, fullName: typeof name === "string" ? name.slice(0, 120) : null };
+  const { data, error } = await (await createClient()).auth.getClaims();
+  const claims = data?.claims as { sub?: unknown; email?: unknown; is_anonymous?: unknown; user_metadata?: { full_name?: unknown } } | undefined;
+  if (error || !claims || typeof claims.sub !== "string" || typeof claims.email !== "string" || !claims.email || claims.is_anonymous === true) return null;
+  const name = claims.user_metadata?.full_name;
+  return { id: claims.sub, email: claims.email, fullName: typeof name === "string" ? name.slice(0, 120) : null };
 }
 
 export async function identity(request: NextRequest) {

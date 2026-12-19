@@ -74,7 +74,8 @@ export default function NewRequest() {
   const check = PolicySchema.safeParse(candidate);
   const fieldErr = (k: keyof Policy) => check.success ? null : (check.error.issues.find((i) => i.path[0] === k)?.message ?? null);
   const missing = new Set(parsed?.missing ?? []);
-  const needsClarification = !!parsed && parsed.questions.length > 0 && form.itemDescription.trim() === (parsed.fields.itemDescription ?? "").trim();
+  // Block only when the spec itself is incomplete (missing itemDescription); other questions are advisory.
+  const needsClarification = !!parsed && parsed.missing.includes("itemDescription") && form.itemDescription.trim() === (parsed.fields.itemDescription ?? "").trim();
   const ready = check.success && !needsClarification;
 
   async function onCreate() {
@@ -110,8 +111,8 @@ export default function NewRequest() {
           {parsed && (
             <div className="space-y-4">
               {parsed.questions.length > 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-                  <p className="font-semibold">Please clarify before inviting suppliers</p>
+                <div className={cx("rounded-xl border p-3 text-sm", parsed.missing.includes("itemDescription") ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-700")}>
+                  <p className="font-semibold">{parsed.missing.includes("itemDescription") ? "Please clarify before inviting suppliers" : "Worth checking (optional)"}</p>
                   <ul className="mt-1 list-inside list-disc">{parsed.questions.map((q) => <li key={q}>{q}</li>)}</ul>
                 </div>
               )}

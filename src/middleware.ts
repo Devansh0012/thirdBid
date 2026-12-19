@@ -13,8 +13,8 @@ export async function middleware(request: NextRequest) {
       },
     },
   });
-  const { data: { user } } = await client.auth.getUser();
-  if (!user) {
+  const { data } = await client.auth.getClaims(); // local ES256 verification; refreshes an expired session
+  if (!data?.claims?.sub) {
     const login = new URL("/sign-in", request.url);
     login.searchParams.set("next", request.nextUrl.pathname);
     const redirect = NextResponse.redirect(login);

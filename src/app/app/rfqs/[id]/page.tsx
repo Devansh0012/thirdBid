@@ -163,7 +163,7 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
       <Card title="4 · Open sealed bidding">
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Bidding window" hint="Same deadline for every supplier, enforced by the server clock.">
-            <select className={inputCls} value={duration} onChange={(e) => setDuration(e.target.value)}>
+            <select aria-label="Bidding window" className={inputCls} value={duration} onChange={(e) => setDuration(e.target.value)}>
               <option value="45">45 seconds (live demo)</option>
               <option value="90">90 seconds</option>
               <option value="120">2 minutes</option>

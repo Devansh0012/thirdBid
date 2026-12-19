@@ -63,9 +63,10 @@ export default function ApprovalDetail() {
                 <div className="grid gap-3 sm:grid-cols-3">
                   <Stat label="Order total" value={formatLakh(approval.totalPaise)} sub={formatINR(approval.totalPaise)} />
                   <Stat label="Upfront" value={formatLakh(approval.advancePaise)} sub={`${approval.advancePercent}% advance`} />
-                  <Stat label="Arrival" value={version ? formatDate(version.fields.arrivalDate) : "—"} sub={rfq ? `required by ${formatDate(rfq.policy.deliverByDate)}` : undefined} />
+                  <Stat label="Arrival" value={version ? formatDate(version.fields.arrivalDate) : rfq ? "—" : "…"} sub={rfq ? `required by ${formatDate(rfq.policy.deliverByDate)}` : undefined} />
                 </div>
                 {approval.note && <p className="mt-4 rounded-xl bg-slate-50 p-3 text-sm text-slate-700">“{approval.note}”: {approval.requestedBy.email}</p>}
+                {!rfq && <div className="mt-4 space-y-2" aria-label="Loading quote details">{[0, 1, 2].map((i) => <div key={i} className="h-10 animate-pulse rounded-xl bg-slate-100" />)}</div>}
                 {version && <div className="mt-4"><FindingsList findings={version.findings} compact /></div>}
                 {result && result.versions.length > 1 && <p className="mt-3 text-xs text-slate-500">This supplier revised its quote {result.versions.length - 1} time(s). <Link href={`/app/rfqs/${approval.rfqId}`} className="font-medium text-indigo-600 hover:underline">See full history</Link></p>}
               </Card>

@@ -91,6 +91,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => setMenu(false), [pathname]);
 
   async function switchOrg(orgId: string) {
+    if (!orgId || orgId === me?.activeOrgId) return;
     await api.setActiveOrg(orgId);
     window.location.assign("/app"); // full reload: every view re-fetches under the new tenant
   }
@@ -114,7 +115,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </Link>
       <label className="mb-3 px-1">
         <span className="sr-only">Organization</span>
-        <select value={active.orgId} onChange={(e) => switchOrg(e.target.value)} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium">
+        <select aria-label="Switch organization" value={active.orgId} onChange={(e) => switchOrg(e.target.value)} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium">
           {me.memberships.map((m) => <option key={m.orgId} value={m.orgId}>{m.orgName}</option>)}
         </select>
       </label>
