@@ -5,6 +5,8 @@ export function formatINR(paise: number): string {
 }
 
 export function formatLakh(paise: number): string {
+  if (paise === 0) return "₹0";
+  if (Math.abs(paise) < 1e5 * 100 / 10) return formatINR(paise); // under ₹10,000: show rupees, not "₹0.05 lakh"
   const lakh = paise / 100 / 1e5;
   return `₹${Number(lakh.toFixed(2)).toLocaleString("en-IN")} lakh`;
 }

@@ -7,7 +7,12 @@ import { api, handleAuthError } from "@/lib/api-client";
 import { PolicySchema, type ParseResponse, type Policy } from "@/lib/contract";
 import { formatINR, rupeesInputToPaise } from "@/lib/format";
 
-const DEMO_TEXT = "We need 50 MacBook Air M5 laptops, 15-inch, 24 GB RAM and 512 GB SSD, delivered to Bengaluru by 29 December 2026. Maximum ₹60 lakh including taxes and delivery. Require a manufacturer warranty, GST invoice and no more than 30% advance. We need three eligible suppliers.";
+const EXAMPLES: { label: string; text: string }[] = [
+  { label: "Laptops · Bengaluru", text: "We need 50 MacBook Air M5 laptops, 15-inch, 24 GB RAM and 512 GB SSD, delivered to Bengaluru by 29 December 2026. Maximum ₹60 lakh including taxes and delivery. Require a manufacturer warranty, GST invoice and no more than 30% advance. We need three eligible suppliers." },
+  { label: "Office chairs · Pune", text: "We need 120 ergonomic office chairs with mesh back, adjustable armrests and lumbar support for our Pune office, delivered within 3 weeks. Budget ₹9,500 per chair including GST and delivery. 3-year manufacturer warranty, GST invoice, maximum 20% advance. We need at least three eligible suppliers." },
+  { label: "Packaging · Chennai", text: "Looking for 25,000 corrugated shipping boxes, 5-ply, 18 x 12 x 10 inches, printed with our logo in one colour, delivered to our Chennai warehouse within 30 days. Total budget up to ₹6.5 lakh. GST invoice required, no advance payment. Need two qualified vendors." },
+  { label: "Safety gear · Gurugram", text: "Require 800 ISI-marked industrial safety helmets with chin straps for our Gurugram plant by 15 January 2027. Budget ₹350 per helmet all-inclusive, 10% advance maximum, GST invoice and manufacturer warranty required. Minimum three eligible suppliers." },
+];
 
 type Form = {
   title: string; itemDescription: string; quantity: string; deliveryCity: string; deliverByDate: string;
@@ -23,7 +28,7 @@ const LABELS: Record<keyof Policy, string> = {
 
 export default function NewRequest() {
   const router = useRouter();
-  const [text, setText] = useState(DEMO_TEXT);
+  const [text, setText] = useState("");
   const [parsed, setParsed] = useState<ParseResponse | null>(null);
   const [form, setForm] = useState<Form>(EMPTY);
   const [error, setError] = useState<string | null>(null);
@@ -97,17 +102,27 @@ export default function NewRequest() {
       <h1 className="text-2xl font-bold tracking-tight">New request for quotation</h1>
       <p className="mb-6 text-sm text-slate-600">Describe the purchase. ThirdBid suggests the fields; you confirm the rules before any supplier is invited.</p>
       <div className="grid gap-6 lg:grid-cols-5">
-        <Card title="1 · Describe what you need" className="lg:col-span-2">
+        <Card title="1 · Describe what you need" className="lg:col-span-2 lg:self-start">
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={9} className={cx(inputCls, "resize-y leading-relaxed")} aria-label="Purchase description" />
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button onClick={onParse} disabled={busy || !text.trim()}>{busy && !parsed ? "Extracting…" : "Extract fields"}</Button>
-            <Button variant="ghost" onClick={() => setText(DEMO_TEXT)}>Use demo text</Button>
+            <Button onClick={onParse} disabled={busy || !text.trim()}>{busy ? <><span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white border-t-transparent" />Extracting…</> : "✦ Extract requirements"}</Button>
+            {text && <Button variant="ghost" onClick={() => setText("")}>Clear</Button>}
+          </div>
+          <p className="mt-4 text-xs font-medium text-slate-500">Try an example</p>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {EXAMPLES.map((e) => <button key={e.label} onClick={() => setText(e.text)} className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 hover:border-slate-300 hover:bg-slate-50">{e.label}</button>)}
           </div>
           <p className="mt-3 text-xs text-slate-500">Your text is treated as data. Nothing in it can approve an order or change a rule without you.</p>
         </Card>
 
-        <Card title="2 · Confirm rules" className="lg:col-span-3" action={parsed && <span className="text-xs text-slate-500">{parsed.method === "model" ? `Extracted by AI (${parsed.ai?.model ?? "model"}), evidence-checked` : "Extracted by rules (AI unavailable)"} · {parsed.missing.length} missing{defaults ? " · org defaults applied to gaps" : ""}</span>}>
-          {!parsed && <p className="text-sm text-slate-500">Extract fields from your description to review them here.</p>}
+        <Card title="2 · Review requirements and confirm policy" className="lg:col-span-3" action={parsed && <span className="text-xs text-slate-500">{parsed.method === "model" ? `Extracted by AI (${parsed.ai?.model ?? "model"}), evidence-checked` : "Extracted by rules (AI unavailable)"} · {parsed.missing.length} missing{defaults ? " · org defaults applied to gaps" : ""}</span>}>
+          {!parsed && !busy && <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-sm text-slate-500">Describe what you need on the left, or pick an example. AI proposes the fields, with the exact words it relied on. You confirm everything before any supplier is invited.</div>}
+          {!parsed && busy && (
+            <div className="space-y-3" aria-live="polite">
+              <p className="text-sm text-slate-600">Reading your request, identifying specifications, budget, dates and terms…</p>
+              {[0, 1, 2, 3].map((i) => <div key={i} className="h-10 animate-pulse rounded-lg bg-slate-100" />)}
+            </div>
+          )}
           {parsed && (
             <div className="space-y-4">
               {parsed.questions.length > 0 && (

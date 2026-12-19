@@ -7,7 +7,7 @@ import pg from "pg";
 
 const env = process.env;
 const SECRET = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
-const APP_URL = env.NEXT_PUBLIC_APP_URL || APP_URL;
+const APP_URL = env.NEXT_PUBLIC_APP_URL || env.APP_BASE_URL || "http://localhost:3000";
 if (env.NODE_ENV === "production" || env.VERCEL_ENV === "production" || env.ALLOW_DEV_SEED !== "1") {
   throw new Error("Demo seed requires ALLOW_DEV_SEED=1 outside production.");
 }

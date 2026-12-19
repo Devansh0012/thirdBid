@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Button, Card, Countdown, EligibilityBadge, ErrorBanner, Field, FindingsList, Shell, Stat, cx, inputCls, useServerClock } from "@/components/ui";
 import { api, ApiRequestError } from "@/lib/api-client";
@@ -131,6 +132,7 @@ export default function SupplierPage() {
           <p className="mt-1 font-mono text-xl font-bold">{view.order.poNumber}</p>
           <p className="text-sm text-slate-700">{formatINR(view.order.totalPaise)} · revision {view.order.revision} · {view.order.advancePercent}% advance ({formatLakh(view.order.advancePaise)}) · approved {formatIST(view.order.approvedAt)}</p>
           <p className="mt-1 text-xs text-slate-500">Sandbox only. No money moves and no real order is placed.</p>
+          <Link href="/supplier/order" className="mt-2 inline-block text-sm font-semibold text-indigo-700 hover:underline">View purchase order document →</Link>
           {view.order.status === "ACKNOWLEDGED" ? (
             <p className="mt-3 inline-flex rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">✓ You acknowledged this order · {formatIST(view.order.acknowledgedAt)}</p>
           ) : (

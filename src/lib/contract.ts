@@ -169,7 +169,7 @@ export type BuyerRfqView = {
   closesAt: string | null;
   invitedCount: number;
   respondedCount: number; // distinct suppliers with >= 1 version
-  suppliers: { supplierId: string; name: string; domain: string | null; source: SupplierSource; responded: boolean | null }[]; // responded is null before close (aggregate counts only)
+  suppliers: { supplierId: string; name: string; domain: string | null; source: SupplierSource; responded: boolean | null; linkOpened?: boolean }[]; // responded is null before close (aggregate counts only)
   // Present only when state is CLOSED or ORDERED:
   results?: SupplierResult[];
   decision?: Decision;
@@ -265,7 +265,7 @@ export type OrgPolicyDefaults = z.infer<typeof OrgPolicyDefaultsSchema>; // GET/
 // ---------- Award + finance approval ----------
 export const RecommendSchema = z.object({ bidVersionId: z.string().min(1), note: z.string().max(500).optional() });
 // POST /api/rfqs/:id/recommend (rfq.recommend) → Approval (PENDING). Re-evaluates; must equal decide() recommendation. 409 APPROVAL_BLOCKED otherwise; idempotent while PENDING.
-export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED";
+export type ApprovalStatus = "PENDING" | "APPROVED" | "REJECTED" | "CLARIFICATION_REQUESTED";
 export type Approval = {
   id: string; rfqId: string; rfqTitle: string; bidVersionId: string; supplierName: string; revision: number;
   totalPaise: number; advancePercent: number; advancePaise: number;
@@ -301,7 +301,7 @@ export type AuditEntry = { id: string; actor: string; action: string; entity: st
 // GET /api/audit?rfqId= (ORGANIZATION_ADMIN, FINANCE_APPROVER) → AuditEntry[]
 
 // ---------- Dashboard (all figures from DB rows) ----------
-export type DashboardResponse = {
+export type DashboardResponse = DashboardExtras & {
   role: OrgRole;
   counts: { draft: number; open: number; closed: number; ordered: number; pendingApprovals: number; unacknowledgedOrders: number };
   spend: { orderedTotalPaise: number; orderedCount: number; last30DaysPaise: number };
@@ -407,4 +407,27 @@ export type SupplierAssist = {
   explanations: { rule: RuleCode; explanation: string }[];
   counteroffer: { changes: { field: keyof BidFields; from: string | number | boolean | null; to: string | number | boolean; reason: string }[]; resultingTotalPaise: number | null; resultingAdvancePaise: number | null } | null;
   ai: AiMeta;
+};
+
+// =====================================================================
+// Contract v4 — enterprise UX additions (owner nora). Backend: lilo (B5).
+// =====================================================================
+export type ApprovalStatusV4 = ApprovalStatus;
+export const DecisionSchemaV4 = z.object({ decision: z.enum(["APPROVE", "REJECT", "CLARIFY"]), comment: z.string().max(500).optional() })
+  .refine((d) => d.decision !== "CLARIFY" || !!d.comment?.trim(), "A comment is required to request clarification");
+export type ActivityEntry = { id: string; action: string; entity: string; entityId: string; actor: string; createdAt: string; href: string | null };
+export type DashboardExtras = {
+  approvedValuePaise?: number;
+  responseRate?: { invited: number; responded: number };
+  policyViolations?: number;
+  statusBreakdown?: Record<RfqState, number>;
+  recentActivity?: ActivityEntry[];
+};
+export type PurchaseOrderDocument = {
+  order: PurchaseOrderV2;
+  buyer: { orgName: string };
+  supplier: { name: string; domain: string | null };
+  item: { description: string; quantity: number; unitPricePaise: number };
+  policy: Policy;
+  approval: { requestedBy: string; requestedAt: string; decidedBy: string | null; decidedAt: string | null; comment: string | null };
 };

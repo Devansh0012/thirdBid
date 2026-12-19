@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { useSession } from "@/components/app-shell";
+import { useBreadcrumbTitle, useSession } from "@/components/app-shell";
 import { Button, Card, Countdown, EligibilityBadge, ErrorBanner, Field, FindingsList, StateBadge, Stat, cx, inputCls } from "@/components/ui";
 import { api, handleAuthError } from "@/lib/api-client";
 import { CandidateCard, DataStatusBadge, AiBadge, InsightsCard, RfqDocumentCard } from "@/components/ai";
@@ -34,6 +34,7 @@ export default function BuyerRfqPage() {
   const [invites, setInvites] = useState<Invitation[]>([]);
   const { can } = useSession();
   const canWrite = can("rfq.write");
+  useBreadcrumbTitle(view?.title);
 
   const load = useCallback(() => api.getRfq(id).then((v) => { setView(v); setError(null); }).catch((e: Error) => { if (!handleAuthError(e)) setError(e.message); }), [id]);
   useEffect(() => {
@@ -59,20 +60,20 @@ export default function BuyerRfqPage() {
               <h1 className="truncate text-2xl font-bold tracking-tight">{view.title}</h1>
               <p className="text-xs text-slate-500">Created by {view.createdBy.email}</p>
             </div>
-            <StateBadge state={view.state} />
+            <div className="self-start"><StateBadge state={view.state} /></div>
           </div>
           <div className="grid gap-6 lg:grid-cols-3">
-            <div className="space-y-6 lg:col-span-2">
+            <div className="min-w-0 space-y-6 lg:col-span-2">
               {view.state === "DRAFT" && !canWrite && <Card><p className="text-sm text-slate-600">This request is a draft. A procurement manager will choose suppliers and open bidding.</p></Card>}
               {view.state === "DRAFT" && canWrite && <DraftPanel view={view} onOpened={(inv) => { setInvites(inv); try { sessionStorage.setItem(invKey(id), JSON.stringify(inv)); } catch { /* links stay in memory */ } load(); }} />}
               {view.state === "OPEN" && <OpenPanel view={view} onTick={load} />}
               {(view.state === "CLOSED" || view.state === "ORDERED") && <ResultsPanel view={view} onChange={load} />}
             </div>
-            <div className="space-y-6">
+            <div className="min-w-0 space-y-6">
               <Card title="Confirmed rules" action={view.state !== "DRAFT" && <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">Frozen</span>}>
                 <PolicySummary p={view.policy} />
               </Card>
-              {invites.length > 0 && view.state === "OPEN" && <InviteLinks invites={invites} />}
+              {invites.length > 0 && view.state === "OPEN" && <InviteLinks invites={invites} suppliers={view.suppliers} />}
               <RfqDocumentCard rfqId={view.id} canGenerate={canWrite} />
             </div>
           </div>
@@ -91,6 +92,7 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
   const [busy, setBusy] = useState(false);
 
   const [searching, setSearching] = useState(false);
+  const [filter, setFilter] = useState({ q: "", relevance: "all", local: false });
   const runSearch = useCallback((refresh: boolean) => {
     setSearching(true);
     api.candidates(view.id, refresh).then((c) => {
@@ -143,9 +145,35 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
           </div>
         )}
         {(!cands || searching) && !error && <p className="text-sm text-slate-500">{cands ? "Refreshing…" : "Finding candidates…"}</p>}
-        <ul className="space-y-2">
-          {cands?.candidates.map((c) => <li key={norm(c)}><CandidateCard c={c} rfqId={view.id} selected={isSel(c)} onToggle={() => toggle(c)} /></li>)}
-        </ul>
+        {cands && cands.candidates.length > 0 && (
+          <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <input aria-label="Filter suppliers" className={cx(inputCls, "sm:flex-1")} placeholder="Filter by name, capability, location…" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
+            <select aria-label="Relevance filter" className={cx(inputCls, "sm:w-40")} value={filter.relevance} onChange={(e) => setFilter({ ...filter, relevance: e.target.value })}>
+              <option value="all">All relevance</option><option value="high">High only</option><option value="medium">Medium and above</option>
+            </select>
+            <label className="flex items-center gap-2 whitespace-nowrap text-sm text-slate-600"><input type="checkbox" className="h-4 w-4 accent-slate-900" checked={filter.local} onChange={(e) => setFilter({ ...filter, local: e.target.checked })} />Near {view.policy.deliveryCity}</label>
+          </div>
+        )}
+        {(() => {
+          const rank = { high: 0, medium: 1, low: 2 } as const;
+          const shown = (cands?.candidates ?? []).filter((c) => {
+            const hay = [c.name, c.description, c.industry, c.location, ...(c.specialities ?? [])].join(" ").toLowerCase();
+            if (filter.q && !hay.includes(filter.q.toLowerCase())) return false;
+            if (filter.relevance === "high" && c.relevance !== "high") return false;
+            if (filter.relevance === "medium" && rank[c.relevance ?? "low"] > 1) return false;
+            if (filter.local && !c.reasons.some((x) => x.startsWith("Located in"))) return false;
+            return true;
+          });
+          return (
+            <>
+              {cands && cands.candidates.length > 0 && <p className="mb-2 text-xs text-slate-500">Showing {shown.length} of {cands.candidates.length} · {selected.length} shortlisted</p>}
+              {cands && shown.length === 0 && cands.candidates.length > 0 && <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-sm text-slate-500">No suppliers match these filters.</p>}
+              <ul className="space-y-2">
+                {shown.map((c) => <li key={norm(c)}><CandidateCard c={c} rfqId={view.id} selected={isSel(c)} onToggle={() => toggle(c)} /></li>)}
+              </ul>
+            </>
+          );
+        })()}
         <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
           <input className={inputCls} placeholder="Add a supplier you know" value={manual.name} onChange={(e) => setManual({ ...manual, name: e.target.value })} />
           <input className={inputCls} placeholder="domain (optional)" value={manual.domain} onChange={(e) => setManual({ ...manual, domain: e.target.value })} />
@@ -178,61 +206,90 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
         </div>
         {dupKeys.length > 0 && <p className="mt-3 text-sm text-amber-700">Possible duplicate supplier: {dupKeys.join(", ")}. Remove one before opening.</p>}
         <div className="mt-4"><ErrorBanner error={error} /></div>
-        <Button className="mt-4 w-full sm:w-auto" onClick={open} disabled={busy || selected.length === 0 || dupKeys.length > 0}>Freeze rules and create private links</Button>
+        <Button className="mt-4 w-full sm:w-auto" onClick={open} disabled={busy || selected.length === 0 || dupKeys.length > 0}>Freeze rules and generate {selected.length || ""} private invitation{selected.length === 1 ? "" : "s"}</Button>
       </Card>
     </>
   );
 }
 
-function InviteLinks({ invites }: { invites: Invitation[] }) {
+function QrCode({ text, label }: { text: string; label: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => { import("qrcode").then((q) => q.toDataURL(text, { margin: 1, width: 220, errorCorrectionLevel: "M" })).then(setSrc).catch(() => setSrc(null)); }, [text]);
+  return src ? <img src={src} alt={`QR code for ${label}`} width={160} height={160} className="mx-auto rounded-md border border-slate-200" /> : <div className="mx-auto h-40 w-40 animate-pulse rounded-md bg-slate-100" />;
+}
+
+function InviteLinks({ invites, suppliers }: { invites: Invitation[]; suppliers: BuyerRfqView["suppliers"] }) {
   const [copied, setCopied] = useState<string | null>(null);
   const [shown, setShown] = useState<string | null>(null);
+  const [qr, setQr] = useState<string | null>(null);
   const full = (u: string) => (typeof window !== "undefined" ? window.location.origin : "") + u;
   async function copy(i: Invitation) {
     try { await navigator.clipboard.writeText(full(i.url)); setCopied(i.supplierId); setTimeout(() => setCopied(null), 1500); }
     catch { setShown(i.supplierId); } // clipboard blocked (e.g. plain HTTP on LAN): show the link for manual copy
   }
   return (
-    <Card title="Private invitation links">
-      <p className="mb-3 text-xs text-slate-500">Each link works once and only for that supplier. Do not show these on the projector.</p>
+    <Card title="Private invitations">
+      <p className="mb-3 text-xs text-slate-500">Each link works once, for one supplier, and is shown only in this browser session. Keep this panel off the projector.</p>
       <ul className="space-y-2">
-        {invites.map((i) => (
-          <li key={i.supplierId} className="rounded-xl border border-slate-200 p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0 truncate text-sm font-medium">{i.name}</span>
-              <div className="flex shrink-0 gap-1">
-                <Button variant="ghost" className="px-2 py-1.5 text-xs" onClick={() => setShown(shown === i.supplierId ? null : i.supplierId)}>{shown === i.supplierId ? "Hide" : "Show"}</Button>
-                <Button variant="secondary" className="px-3 py-1.5 text-xs" onClick={() => copy(i)}>{copied === i.supplierId ? "Copied" : "Copy link"}</Button>
+        {invites.map((i) => {
+          const opened = suppliers.find((s) => s.supplierId === i.supplierId)?.linkOpened;
+          return (
+            <li key={i.supplierId} className="rounded-lg border border-slate-200 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0"><p className="truncate text-sm font-medium">{i.name}</p><p className="text-[11px] text-slate-500">{opened ? "Link opened" : "Not opened yet"}</p></div>
+                <div className="flex shrink-0 gap-1">
+                  <Button variant="ghost" className="h-7 px-2 text-xs" onClick={() => setQr(qr === i.supplierId ? null : i.supplierId)}>QR</Button>
+                  <Button variant="ghost" className="h-7 px-2 text-xs" onClick={() => setShown(shown === i.supplierId ? null : i.supplierId)}>{shown === i.supplierId ? "Hide" : "Show"}</Button>
+                  <Button variant="secondary" className="h-7 px-2.5 text-xs" onClick={() => copy(i)}>{copied === i.supplierId ? "Copied" : "Copy"}</Button>
+                </div>
               </div>
-            </div>
-            {shown === i.supplierId && <input readOnly aria-label={`Invitation link for ${i.name}`} onFocus={(e) => e.currentTarget.select()} className={cx(inputCls, "mt-2 font-mono text-xs")} value={full(i.url)} />}
-          </li>
-        ))}
+              {qr === i.supplierId && <div className="mt-2"><QrCode text={full(i.url)} label={i.name} /><p className="mt-1 text-center text-[11px] text-slate-500">Scan on the supplier’s phone</p></div>}
+              {shown === i.supplierId && <input readOnly aria-label={`Invitation link for ${i.name}`} onFocus={(e) => e.currentTarget.select()} className={cx(inputCls, "mt-2 font-mono text-xs")} value={full(i.url)} />}
+            </li>
+          );
+        })}
       </ul>
     </Card>
   );
 }
 
 function OpenPanel({ view }: { view: BuyerRfqView; onTick: () => void }) {
+  const pct = view.invitedCount ? Math.round((view.respondedCount / view.invitedCount) * 100) : 0;
+  const opened = view.suppliers.filter((x) => x.linkOpened).length;
   return (
-    <Card title="Sealed bidding in progress">
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 sm:col-span-1">
-          <div className="text-xs font-medium uppercase tracking-wide text-slate-500">Closes in</div>
-          <Countdown closesAt={view.closesAt!} serverNow={view.serverNow} size="lg" />
-          <div className="mt-0.5 text-xs text-slate-500">{formatIST(view.closesAt, true)}</div>
+    <>
+      <Card>
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <p className="flex items-center gap-2 text-xs font-medium text-emerald-700"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />Sealed bidding live</p>
+            <Countdown closesAt={view.closesAt!} serverNow={view.serverNow} size="lg" />
+            <p className="text-xs text-slate-500">Closes {formatIST(view.closesAt, true)}, enforced by the server clock</p>
+          </div>
+          <div className="w-full sm:w-64">
+            <div className="flex items-baseline justify-between"><p className="text-sm font-medium">Participation</p><p className="tabular text-sm text-slate-600">{view.respondedCount}/{view.invitedCount} quoted</p></div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-slate-900 transition-all" style={{ width: `${pct}%` }} /></div>
+            <p className="mt-1.5 text-xs text-slate-500">{opened} of {view.invitedCount} links opened</p>
+          </div>
         </div>
-        <Stat label="Responded" value={`${view.respondedCount} / ${view.invitedCount}`} sub="distinct suppliers" />
-        <Stat label="Prices visible" value="None" sub="sealed until close" />
-      </div>
-      <div className="mt-5 rounded-xl border border-indigo-100 bg-indigo-50 p-4 text-sm text-indigo-900">
-        <p className="font-semibold">🔒 Prices and findings are hidden from you until bidding closes.</p>
-        <p className="mt-1">Only each supplier sees its own quote and any rule it fails. Suppliers can revise before the deadline under the same rules.</p>
-      </div>
-      <ul className="mt-4 divide-y divide-slate-100 text-sm">
-        {view.suppliers.map((s) => <li key={s.supplierId} className="flex justify-between py-2"><span>{s.name}</span><span className="text-slate-400">sealed</span></li>)}
-      </ul>
-    </Card>
+      </Card>
+      <Card title="Invited suppliers">
+        <ul className="divide-y divide-slate-100 text-sm">
+          {view.suppliers.map((x) => (
+            <li key={x.supplierId} className="flex items-center justify-between gap-3 py-2.5">
+              <span className="min-w-0 truncate">{x.name}</span>
+              <span className="flex shrink-0 items-center gap-2">
+                <span className={cx("rounded-md px-1.5 py-0.5 text-[11px] font-medium", x.linkOpened ? "bg-sky-50 text-sky-700" : "bg-slate-100 text-slate-500")}>{x.linkOpened ? "Link opened" : "Invited"}</span>
+                <span className="rounded-md bg-slate-900 px-1.5 py-0.5 text-[11px] font-medium text-white">🔒 sealed</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+          <p className="font-medium">Prices, findings and who has submitted stay hidden until close.</p>
+          <p className="mt-0.5 text-slate-600">Only the total count of quotes is shown. Each supplier sees only its own quote and any rule it fails, and can revise before the deadline under the same rules.</p>
+        </div>
+      </Card>
+    </>
   );
 }
 
@@ -256,14 +313,15 @@ function VersionRow({ v, latest }: { v: BidVersion; latest: boolean }) {
 }
 
 function ApprovalCard({ a }: { a: Approval }) {
-  const tone = a.status === "PENDING" ? "border-amber-300 bg-amber-50" : a.status === "APPROVED" ? "border-emerald-300 bg-emerald-50" : "border-rose-300 bg-rose-50";
+  const tone = a.status === "PENDING" ? "border-amber-300 bg-amber-50" : a.status === "APPROVED" ? "border-emerald-300 bg-emerald-50" : a.status === "CLARIFICATION_REQUESTED" ? "border-sky-300 bg-sky-50" : "border-rose-300 bg-rose-50";
   return (
     <Card className={tone}>
       <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Finance approval · {a.status}</p>
       <p className="mt-1 font-semibold">{a.supplierName} · revision {a.revision} · {formatINR(a.totalPaise)}</p>
       <p className="mt-1 text-sm text-slate-700">Recommended by {a.requestedBy.email} · {formatIST(a.requestedAt)}{a.note ? ` · “${a.note}”` : ""}</p>
       {a.status === "PENDING" && <p className="mt-2 text-sm text-amber-900">Waiting for a finance approver. The person who recommended cannot approve.</p>}
-      {a.decidedBy && <p className="mt-2 text-sm text-slate-700">{a.status === "APPROVED" ? "Approved" : "Rejected"} by {a.decidedBy.email} · {formatIST(a.decidedAt)}{a.comment ? ` · “${a.comment}”` : ""}</p>}
+      {a.status === "CLARIFICATION_REQUESTED" && <p className="mt-2 text-sm font-medium text-sky-900">Finance asked a question. Answer it in your note and request approval again.</p>}
+      {a.decidedBy && <p className="mt-2 text-sm text-slate-700">{a.status === "APPROVED" ? "Approved" : a.status === "REJECTED" ? "Rejected" : "Question"} by {a.decidedBy.email} · {formatIST(a.decidedAt)}{a.comment ? ` · “${a.comment}”` : ""}</p>}
       {a.status === "PENDING" && <Link href={`/app/approvals/${a.id}`} className="mt-3 inline-block text-sm font-semibold text-indigo-700 hover:underline">Open approval →</Link>}
     </Card>
   );
@@ -281,7 +339,7 @@ function ResultsPanel({ view, onChange }: { view: BuyerRfqView; onChange: () => 
   const results: SupplierResult[] = [...(view.results ?? [])].sort((a, b) => (a.latest?.totalPaise ?? Infinity) - (b.latest?.totalPaise ?? Infinity));
   const d = view.decision;
   const winner = d?.status === "RECOMMENDED" ? results.find((r) => r.latest?.id === d.bidVersionId) : undefined;
-  const canRecommend = can("rfq.recommend") && d?.status === "RECOMMENDED" && !order && (!approval || approval.status === "REJECTED");
+  const canRecommend = can("rfq.recommend") && d?.status === "RECOMMENDED" && !order && (!approval || approval.status === "REJECTED" || approval.status === "CLARIFICATION_REQUESTED");
   const [insights, setInsights] = useState<RfqInsights | null>(null);
   const factsKey = JSON.stringify(results.map((x) => x.latest?.id)) + d?.status;
   useEffect(() => { api.insights(view.id).then(setInsights).catch(() => setInsights(null)); }, [view.id, factsKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -312,7 +370,7 @@ function ResultsPanel({ view, onChange }: { view: BuyerRfqView; onChange: () => 
               {canRecommend && (
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <input className={cx(inputCls, "sm:flex-1")} placeholder="Note for finance (optional)" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} />
-                  <Button onClick={recommend} disabled={busy}>{busy ? "Sending…" : "Recommend for finance approval"}</Button>
+                  <Button onClick={recommend} disabled={busy}>{busy ? "Sending…" : "Request finance approval"}</Button>
                 </div>
               )}
               {!can("rfq.recommend") && !approval && <p className="text-sm text-slate-500">Waiting for a procurement manager to recommend this supplier.</p>}
@@ -324,27 +382,55 @@ function ResultsPanel({ view, onChange }: { view: BuyerRfqView; onChange: () => 
       {insights ? <InsightsCard insights={insights} /> : <Card><div className="h-16 animate-pulse rounded-xl bg-slate-100" aria-label="Loading round summary" /></Card>}
       {approval && <ApprovalCard a={approval} />}
       {order && <OrderCard order={order} />}
-      <Card title="Comparison (latest revision counts)">
-        <div className="-mx-2 overflow-x-auto">
-          <table className="w-full min-w-[560px] text-left text-sm">
-            <thead className="text-xs uppercase tracking-wide text-slate-500">
-              <tr><th className="px-2 py-2">Supplier</th><th className="px-2 py-2 text-right">Total</th><th className="px-2 py-2 text-right">Advance</th><th className="px-2 py-2">Arrival</th><th className="px-2 py-2">Status</th><th className="px-2 py-2">Revs</th></tr>
+      <Card title="Side-by-side comparison" action={<span className="text-xs text-slate-500">Latest revision per supplier · sorted by delivered total</span>}>
+        <div className="-mx-5 overflow-x-auto px-5 sm:-mx-6 sm:px-6">
+          <table className="w-full min-w-[640px] border-separate border-spacing-0 text-sm">
+            <thead>
+              <tr>
+                <th className="sticky left-0 z-10 w-40 bg-white py-2 pr-3 text-left text-xs font-medium text-slate-500" />
+                {results.map((x) => {
+                  const win = winner?.supplierId === x.supplierId;
+                  return (
+                    <th key={x.supplierId} className={cx("min-w-[150px] rounded-t-lg px-3 py-2.5 text-left align-top", win && "bg-emerald-50")}>
+                      {win && <span className="mb-1 inline-flex rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">Recommended</span>}
+                      <button className="block text-left text-[13px] font-semibold text-slate-900 hover:underline" onClick={() => setExpanded(expanded === x.supplierId ? null : x.supplierId)}>{x.name}</button>
+                      <span className="mt-1 block">{x.latest ? <EligibilityBadge e={x.latest.eligibility} /> : <span className="text-xs font-normal text-slate-400">No quote</span>}</span>
+                    </th>
+                  );
+                })}
+              </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
-              {results.map((r) => (
-                <tr key={r.supplierId} className={cx("cursor-pointer hover:bg-slate-50", winner?.supplierId === r.supplierId && "bg-emerald-50/60")} onClick={() => setExpanded(expanded === r.supplierId ? null : r.supplierId)}>
-                  <td className="px-2 py-2.5 font-medium">{r.name}</td>
-                  <td className="px-2 py-2.5 text-right tabular-nums">{r.latest ? formatLakh(r.latest.totalPaise) : "—"}</td>
-                  <td className="px-2 py-2.5 text-right tabular-nums">{r.latest ? `${r.latest.fields.advancePercent}%` : "—"}</td>
-                  <td className="px-2 py-2.5">{r.latest ? formatDate(r.latest.fields.arrivalDate) : "—"}</td>
-                  <td className="px-2 py-2.5">{r.latest ? <EligibilityBadge e={r.latest.eligibility} /> : <span className="text-xs text-slate-400">No bid</span>}</td>
-                  <td className="px-2 py-2.5">{r.versions.length > 1 ? <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-semibold text-indigo-800">{r.versions.length} revised</span> : r.versions.length}</td>
+            <tbody className="tabular">
+              {([
+                ["Unit price (all-in)", (v: BidVersion) => formatINR(v.fields.unitPricePaise)],
+                ["Quantity", () => String(view.policy.quantity)],
+                ["Delivered total", (v: BidVersion) => <b>{formatINR(v.totalPaise)}</b>],
+                ["vs budget cap", (v: BidVersion) => { const d = view.policy.maxTotalPaise - v.totalPaise; return <span className={d < 0 ? "text-rose-700" : "text-slate-600"}>{d < 0 ? `${formatINR(-d)} over` : `${formatINR(d)} under`}</span>; }],
+                ["Advance", (v: BidVersion) => `${v.fields.advancePercent}% · ${formatINR(v.advancePaise)}`],
+                ["Balance on delivery", (v: BidVersion) => formatINR(v.totalPaise - v.advancePaise)],
+                ["Arrival", (v: BidVersion) => formatDate(v.fields.arrivalDate)],
+                ["Revisions", (v: BidVersion) => String(v.revision)],
+              ] as [string, (v: BidVersion) => React.ReactNode][]).map(([label, cell]) => (
+                <tr key={label}>
+                  <td className="sticky left-0 z-10 border-t border-slate-100 bg-white py-2 pr-3 text-xs text-slate-500">{label}</td>
+                  {results.map((x) => <td key={x.supplierId} className={cx("border-t border-slate-100 px-3 py-2", winner?.supplierId === x.supplierId && "bg-emerald-50")}>{x.latest ? cell(x.latest) : <span className="text-slate-300">—</span>}</td>)}
+                </tr>
+              ))}
+              {(["SPEC", "TOTAL", "DELIVERY", "ADVANCE", "WARRANTY", "INVOICE"] as const).map((rule) => (
+                <tr key={rule}>
+                  <td className="sticky left-0 z-10 border-t border-slate-100 bg-white py-1.5 pr-3 text-xs text-slate-500">{({ SPEC: "Spec & quantity", TOTAL: "Within budget", DELIVERY: "Delivery date", ADVANCE: "Advance limit", WARRANTY: "Warranty", INVOICE: "GST invoice" })[rule]}</td>
+                  {results.map((x) => {
+                    const f = x.latest?.findings.find((y) => y.rule === rule);
+                    return <td key={x.supplierId} className={cx("border-t border-slate-100 px-3 py-1.5", winner?.supplierId === x.supplierId && "bg-emerald-50")} title={f?.message}>
+                      {!f ? <span className="text-slate-300">—</span> : <span className={cx("inline-flex items-center gap-1 text-xs font-medium", f.status === "PASS" ? "text-emerald-700" : f.status === "FAIL" ? "text-rose-700" : "text-amber-700")}>{f.status === "PASS" ? "✓ Pass" : f.status === "FAIL" ? "✕ Fail" : "? Unknown"}</span>}
+                    </td>;
+                  })}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        <p className="mt-2 text-xs text-slate-500">Select a supplier to see every revision and the rule-by-rule result.</p>
+        <p className="mt-3 text-xs text-slate-500">ThirdBid’s rules engine decides eligibility and the recommendation: the unique lowest delivered total among eligible quotes, with at least {view.policy.minEligibleSuppliers} eligible. Select a supplier name to see every revision.</p>
       </Card>
       {results.filter((r) => r.versions.length > 0 && (expanded === r.supplierId || r.versions.length > 1)).map((r) => (
         <Card key={r.supplierId} title={`${r.name}: revision history`}>

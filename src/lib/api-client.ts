@@ -3,7 +3,7 @@ import type {
   ApiError, Approval, BidReceipt, BidSubmission, BuyerRfqViewV2, CreateRfqInput,
   DashboardResponse, IdentifyResponse, Invitation, MeResponse, Membership, MemberInvite, Notification,
   OpenRfqInput, OrgMember, OrgPolicyDefaults, OrgRole, ParseResponse, PurchaseOrder, PurchaseOrderV2,
-  RfqSummary, SupplierRfqViewV2, AuditEntry, CandidatesResponseV3, EnrichResponse, RfqDocument, RfqInsights, SupplierAssist,
+  RfqSummary, SupplierRfqViewV2, AuditEntry, CandidatesResponseV3, EnrichResponse, RfqDocument, RfqInsights, SupplierAssist, PurchaseOrderDocument,
 } from "@/lib/contract";
 
 export class ApiRequestError extends Error {
@@ -61,9 +61,11 @@ export const api = {
   identify: (id: string, input: { domain?: string; name?: string }) => post<IdentifyResponse>(`/rfqs/${id}/candidates/identify`, input),
   openRfq: (id: string, input: OpenRfqInput) => post<{ closesAt: string; invitations: Invitation[] }>(`/rfqs/${id}/open`, input),
   recommend: (id: string, bidVersionId: string, note?: string) => post<Approval>(`/rfqs/${id}/recommend`, { bidVersionId, note }),
-  approvals: (status?: "PENDING" | "APPROVED" | "REJECTED") => call<Approval[]>(`/approvals${status ? `?status=${status}` : ""}`),
-  decide: (id: string, decision: "APPROVE" | "REJECT", comment?: string) => post<{ approval: Approval; order: PurchaseOrder | null }>(`/approvals/${id}/decision`, { decision, comment }),
+  approvals: (status?: "PENDING" | "APPROVED" | "REJECTED" | "CLARIFICATION_REQUESTED") => call<Approval[]>(`/approvals${status ? `?status=${status}` : ""}`),
+  decide: (id: string, decision: "APPROVE" | "REJECT" | "CLARIFY", comment?: string) => post<{ approval: Approval; order: PurchaseOrder | null }>(`/approvals/${id}/decision`, { decision, comment }),
   orders: () => call<PurchaseOrderV2[]>("/orders"),
+  orderDocument: (po: string) => call<PurchaseOrderDocument>(`/orders/${encodeURIComponent(po)}`),
+  supplierOrderDocument: () => call<PurchaseOrderDocument>("/supplier/order"),
   // supplier (registration-free invitation session)
   redeem: (token: string) => post<{ rfqId: string }>("/invites/redeem", { token }),
   supplierRfq: () => call<SupplierRfqViewV2>("/supplier/rfq"),

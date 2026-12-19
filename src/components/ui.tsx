@@ -30,10 +30,10 @@ export function Shell({ children, role, right }: { children: React.ReactNode; ro
 
 export function Card({ children, className, title, action }: { children: React.ReactNode; className?: string; title?: React.ReactNode; action?: React.ReactNode }) {
   return (
-    <section className={cx("rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6", className)}>
+    <section className={cx("rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-6", className)}>
       {(title || action) && (
         <div className="mb-4 flex items-start justify-between gap-3">
-          {title && <h2 className="text-base font-semibold tracking-tight">{title}</h2>}
+          {title && <h2 className="text-[15px] font-semibold tracking-tight text-slate-900">{title}</h2>}
           {action}
         </div>
       )}
@@ -47,9 +47,9 @@ export function Button({ variant = "primary", className, ...props }: React.Butto
     <button
       {...props}
       className={cx(
-        "inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50",
-        variant === "primary" && "bg-indigo-600 text-white shadow-sm hover:bg-indigo-700",
-        variant === "secondary" && "border border-slate-300 bg-white text-slate-800 hover:bg-slate-50",
+        "inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3.5 text-sm font-medium transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50",
+        variant === "primary" && "bg-slate-900 text-white shadow-sm hover:bg-slate-800",
+        variant === "secondary" && "border border-slate-200 bg-white text-slate-800 shadow-sm hover:bg-slate-50",
         variant === "danger" && "bg-rose-600 text-white hover:bg-rose-700",
         variant === "ghost" && "text-slate-600 hover:bg-slate-100",
         className,
@@ -69,7 +69,7 @@ export function Field({ label, hint, children, error }: { label: string; hint?: 
   );
 }
 
-export const inputCls = "w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm shadow-sm outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100";
+export const inputCls = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm shadow-sm outline-none transition placeholder:text-slate-400 focus:border-slate-400 focus:ring-4 focus:ring-slate-100";
 
 export function ErrorBanner({ error }: { error: string | null }) {
   if (!error) return null;
@@ -166,9 +166,9 @@ export function Countdown({ closesAt, serverNow, size = "md" }: { closesAt: stri
 
 export function Stat({ label, value, sub }: { label: string; value: React.ReactNode; sub?: React.ReactNode }) {
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-      <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</div>
-      <div className="mt-1 text-xl font-semibold">{value}</div>
+    <div className="rounded-xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <div className="text-[12px] font-medium text-slate-500">{label}</div>
+      <div className="tabular mt-1 text-2xl font-semibold tracking-tight text-slate-900">{value}</div>
       {sub && <div className="mt-0.5 text-xs text-slate-500">{sub}</div>}
     </div>
   );

@@ -1,10 +1,10 @@
 import type { NextRequest } from "next/server";
-import { SUPPLIER_COOKIE, type BidFields, type BidSubmission, type BidVersion, type Policy, type SupplierRfqViewV2 } from "@/lib/contract";
+import { SUPPLIER_COOKIE, type BidFields, type BidSubmission, type BidVersion, type Policy, type PurchaseOrderDocument, type SupplierRfqViewV2 } from "@/lib/contract";
 import { db, digest, token, type Sql } from "./db";
 import { audit, notify, rfqLink } from "./events";
 import { evaluateBid } from "./evaluator";
 import { fail, sessionResponse } from "./http";
-import { orders, orderFromJson, orderSelect } from "./orders";
+import { documentSelect, orderDocument, orders, orderFromJson, orderSelect } from "./orders";
 import { lockRound, round, roundColumns, type Round } from "./rfqs";
 
 type Invite = { id:string; request_id:string; expires_at:Date; redeemed_at:Date|null };
@@ -84,6 +84,20 @@ export async function supplierView(request: NextRequest): Promise<SupplierRfqVie
     versions:versions(row.history,policy),
     order:row.award && orderFromJson(row.award),
   };
+}
+
+export async function supplierOrderDocument(request: NextRequest) {
+  const value = sessionToken(request);
+  const [session] = await db().query<{expires:Date; document:PurchaseOrderDocument|null}>(`
+    SELECT i.session_expires_at AS expires,row_to_json(doc) AS document
+    FROM supplier_invitations i
+    LEFT JOIN LATERAL (
+      ${documentSelect}
+      AND winner.id=i.id AND r.org_id=i.org_id AND r.id=i.request_id AND r.closes_at <= $2
+    ) doc ON true
+    WHERE i.session_digest=$1 AND i.session_expires_at > $2`,[digest(value),new Date()]);
+  if (!session || session.expires <= new Date()) fail("FORBIDDEN","Supplier session is invalid or expired.");
+  return orderDocument(session.document);
 }
 
 export function submitBid(request: NextRequest, input: BidSubmission): Promise<BidVersion> {

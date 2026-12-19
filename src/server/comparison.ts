@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import type { BuyerRfqViewV2, SupplierResult, SupplierSource } from "@/lib/contract";
+import type { z } from "zod";
+import type { DecisionSchemaV4, BuyerRfqViewV2, SupplierResult, SupplierSource } from "@/lib/contract";
 import type { NextRequest } from "next/server";
 import { buyerRead, type Buyer } from "./buyer";
 import { db, type Sql } from "./db";
@@ -11,7 +12,7 @@ import { lockRound, roundColumns, type Round } from "./rfqs";
 import { versions, historySql, type StoredVersion } from "./supplier";
 
 type Participant = {
-  supplierId:string; name:string; domain:string|null; source:SupplierSource; history:StoredVersion[]|null; submitted:boolean;
+  supplierId:string; name:string; domain:string|null; source:SupplierSource; history:StoredVersion[]|null; submitted:boolean; linkOpened:boolean;
 };
 type Snapshot = Pick<Round,"id"|"title"|"state"|"policy"|"opensAt"|"closesAt"|"createdBy"> &
   Pick<BuyerRfqViewV2,"approval"|"order"> & {participants:Participant[]; closed:boolean};
@@ -29,7 +30,7 @@ function snapshotSql(locked: boolean) {
   SELECT t.*,
     (SELECT COALESCE(json_agg(json_build_object(
         'supplierId',s.id,'name',s.name,'domain',s.domain,'source',s.source,'submitted',q.id IS NOT NULL,
-        'history',CASE WHEN t.closed THEN (${historySql}) END
+        'linkOpened',i.redeemed_at IS NOT NULL,'history',CASE WHEN t.closed THEN (${historySql}) END
       ) ORDER BY s.name,s.id),'[]')
       FROM supplier_invitations i JOIN suppliers s ON s.id=i.supplier_id
       LEFT JOIN quotations q ON q.invitation_id=i.id WHERE i.request_id=t.id AND i.org_id=t.org_id) AS participants,
@@ -47,8 +48,8 @@ function buildView(row: Snapshot | null | undefined, now: Date): BuyerRfqViewV2 
     id,title,state,policy,createdBy,serverNow:now.toISOString(),approval:null,order:null,
     opensAt:opensAt && new Date(opensAt).toISOString(),closesAt:closesAt && new Date(closesAt).toISOString(),
     invitedCount:participants.length,respondedCount:participants.filter(p => p.submitted).length,
-    suppliers:participants.map(({supplierId,name,domain,source,submitted}) =>
-      ({supplierId,name,domain,source,responded:closed ? submitted : null})),
+    suppliers:participants.map(({supplierId,name,domain,source,submitted,linkOpened}) =>
+      ({supplierId,name,domain,source,linkOpened,responded:closed ? submitted : null})),
   };
   if (!closed) return view;
   const results: SupplierResult[] = participants.map(({supplierId,name,domain,source,history}) => {
@@ -90,7 +91,7 @@ export function recommend(id: string, buyer: Buyer, input: {bidVersionId:string;
   });
 }
 
-export function financeDecision(id: string, buyer: Buyer, input: {decision:"APPROVE"|"REJECT";comment?:string}) {
+export function financeDecision(id: string, buyer: Buyer, input: z.infer<typeof DecisionSchemaV4>) {
   return db().tx(async sql => {
     const [locked] = await sql.query<{request_id:string}>(`SELECT a.request_id FROM approvals a
       JOIN procurement_requests r ON r.id=a.request_id WHERE a.id::text=$1 AND r.org_id=$2 FOR UPDATE OF r,a`,[id,buyer.orgId]);
@@ -101,7 +102,7 @@ export function financeDecision(id: string, buyer: Buyer, input: {decision:"APPR
     if (!approval || approval.id !== id) fail("APPROVAL_NOT_PENDING","This approval has been superseded.");
     if (approval.requestedBy.userId === buyer.userId) fail("SELF_APPROVAL","Another approver must decide.");
     const approved = input.decision === "APPROVE";
-    const status = approved ? "APPROVED" : "REJECTED";
+    const status = ({APPROVE:"APPROVED",REJECT:"REJECTED",CLARIFY:"CLARIFICATION_REQUESTED"} as const)[input.decision];
     if (approval.status === status) return { approval,order:view.order };
     if (approval.status !== "PENDING") fail("APPROVAL_NOT_PENDING","This decision is final.");
     if (approved && (view.state !== "CLOSED" || view.decision?.status !== "RECOMMENDED" ||
@@ -111,7 +112,8 @@ export function financeDecision(id: string, buyer: Buyer, input: {decision:"APPR
     await sql.query("UPDATE approvals SET status=$1,decided_by=$2,decided_at=now(),comment=$3 WHERE id=$4",
       [status,buyer.userId,input.comment ?? null,id]);
     await audit(sql,buyer.orgId,buyer.userId,status,requestId);
-    await notify(sql,buyer.orgId,approval.requestedBy.userId,"APPROVAL_DECIDED","Recommendation " + status.toLowerCase(),view.title,rfqLink(requestId));
+    const title = status === "CLARIFICATION_REQUESTED" ? "Clarification requested" : "Recommendation " + status.toLowerCase();
+    await notify(sql,buyer.orgId,approval.requestedBy.userId,"APPROVAL_DECIDED",title,view.title,rfqLink(requestId));
     if (approved) {
       let issued = false;
       while (!issued) {

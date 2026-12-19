@@ -20,7 +20,7 @@ export default function OrdersPage() {
       <ErrorBanner error={error} />
       <Card>
         {orders === null && <p className="text-sm text-slate-500">Loading…</p>}
-        {orders?.length === 0 && <p className="py-8 text-center text-sm text-slate-500">No purchase orders yet.</p>}
+        {orders?.length === 0 && <p className="py-8 text-center text-sm text-slate-500">No purchase orders yet. Orders appear here once finance approves a recommendation.</p>}
         {!!orders?.length && (
           <div className="-mx-2 overflow-x-auto">
             <table className="w-full min-w-[640px] text-left text-sm">
@@ -28,7 +28,7 @@ export default function OrdersPage() {
               <tbody className="divide-y divide-slate-100">
                 {orders.map((o) => (
                   <tr key={o.poNumber} className="hover:bg-slate-50">
-                    <td className="px-2 py-2.5"><Link href={`/app/rfqs/${o.rfqId}`} className="font-mono font-semibold text-indigo-700 hover:underline">{o.poNumber}</Link></td>
+                    <td className="px-2 py-2.5"><Link href={`/app/orders/${encodeURIComponent(o.poNumber)}`} className="font-mono font-semibold text-slate-900 hover:underline">{o.poNumber}</Link></td>
                     <td className="px-2 py-2.5">{o.supplierName}<span className="block text-xs text-slate-500">revision {o.revision}</span></td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{formatLakh(o.totalPaise)}<span className="block text-xs text-slate-500">{formatINR(o.totalPaise)}</span></td>
                     <td className="px-2 py-2.5 text-right tabular-nums">{formatLakh(o.advancePaise)}<span className="block text-xs text-slate-500">{o.advancePercent}%</span></td>

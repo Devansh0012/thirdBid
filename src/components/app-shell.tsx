@@ -71,12 +71,88 @@ function Bell() {
   );
 }
 
+const CrumbCtx = createContext<(title: string | null) => void>(() => {});
+/** Pages call this to label the last breadcrumb (e.g. the request title). */
+export function useBreadcrumbTitle(title: string | null | undefined) {
+  const set = useContext(CrumbCtx);
+  useEffect(() => { set(title ?? null); return () => set(null); }, [title, set]);
+}
+const SEGMENT: Record<string, string> = { app: "Home", rfqs: "Requests", new: "New request", approvals: "Approvals", orders: "Purchase orders", settings: "Settings", members: "Members", policy: "Policy defaults" };
+
+function Breadcrumbs({ pathname, title }: { pathname: string; title: string | null }) {
+  const parts = pathname.split("/").filter(Boolean);
+  const crumbs = parts.map((p, i) => ({ href: "/" + parts.slice(0, i + 1).join("/"), label: SEGMENT[p] ?? (i === parts.length - 1 && title ? title : p.length > 14 ? p.slice(0, 8) + "…" : p) }));
+  return (
+    <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-sm">
+      {crumbs.map((c, i) => (
+        <span key={c.href} className="flex min-w-0 items-center gap-1.5">
+          {i > 0 && <span className="text-slate-300">/</span>}
+          {i === crumbs.length - 1 ? <span className="truncate font-medium text-slate-900">{c.label}</span> : <Link href={c.href} className="truncate text-slate-500 hover:text-slate-900">{c.label}</Link>}
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+function initials(s: string) { return s.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((x) => x[0]!.toUpperCase()).join(""); }
+
+function AccountMenu({ me, active, onSwitch, onSignOut }: { me: MeResponse; active: Membership; onSwitch: (id: string) => void; onSignOut: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const close = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", close); return () => document.removeEventListener("mousedown", close);
+  }, []);
+  const name = me.user.fullName ?? me.user.email;
+  return (
+    <div className="relative" ref={ref}>
+      <button aria-label="Account menu" aria-expanded={open} onClick={() => setOpen(!open)} className="grid h-8 w-8 place-items-center rounded-full bg-slate-900 text-[11px] font-semibold text-white ring-2 ring-white hover:bg-slate-700">{initials(name)}</button>
+      {open && (
+        <div className="absolute right-0 z-40 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+          <div className="border-b border-slate-100 px-4 py-3">
+            <p className="truncate text-sm font-semibold">{name}</p>
+            <p className="truncate text-xs text-slate-500">{me.user.email}</p>
+            <p className="mt-1.5 inline-flex rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-700">{ROLE_LABEL[active.role]} · {active.orgName}</p>
+          </div>
+          {me.memberships.length > 1 && (
+            <div className="border-b border-slate-100 py-1">
+              <p className="px-4 pb-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-slate-400">Switch organization</p>
+              {me.memberships.map((m) => (
+                <button key={m.orgId} onClick={() => onSwitch(m.orgId)} className="flex w-full items-center justify-between px-4 py-2 text-left text-sm hover:bg-slate-50">
+                  <span className="truncate">{m.orgName}</span>{m.orgId === active.orgId && <span className="text-xs text-slate-400">current</span>}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="py-1">
+            {can(active.role, "members.manage") && <Link href="/app/settings/members" onClick={() => setOpen(false)} className="block px-4 py-2 text-sm hover:bg-slate-50">Members &amp; roles</Link>}
+            <button onClick={onSignOut} className="block w-full px-4 py-2 text-left text-sm text-rose-700 hover:bg-rose-50">Sign out</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const ICONS: Record<string, React.ReactNode> = {
+  "/app": <path d="M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z" />,
+  "/app/rfqs": <path d="M4 6h16M4 12h16M4 18h10" />,
+  "/app/approvals": <path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />,
+  "/app/orders": <path d="M7 3h10l4 4v14H3V3h4zm0 0v5h8V3M7 13h10M7 17h6" />,
+  "/app/settings/members": <path d="M16 11a4 4 0 10-8 0 4 4 0 008 0zM4 21a8 8 0 0116 0" />,
+  "/app/settings/policy": <path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z" />,
+};
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [crumbTitle, setCrumbTitle] = useState<string | null>(null);
+  useEffect(() => { setCollapsed(localStorage.getItem("thirdbid:sidebar") === "collapsed"); }, []);
+  const toggleCollapsed = () => setCollapsed((c) => { localStorage.setItem("thirdbid:sidebar", c ? "open" : "collapsed"); return !c; });
 
   const refresh = useCallback(() => {
     api.me().then((m) => {
@@ -100,61 +176,65 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     window.location.assign("/sign-in");
   }
 
-  if (error) return <div className="p-8 text-sm text-rose-700">{error}</div>;
-  if (!me) return <div className="grid min-h-screen place-items-center"><div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" /></div>;
+  if (error) return <div className="grid min-h-screen place-items-center p-8"><div className="max-w-md rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">{error} <button className="ml-2 font-semibold underline" onClick={refresh}>Retry</button></div></div>;
+  if (!me) return <div className="grid min-h-screen place-items-center"><div className="h-6 w-6 animate-spin rounded-full border-2 border-slate-900 border-t-transparent" /></div>;
   const active = me.memberships.find((m) => m.orgId === me.activeOrgId)!;
   const session: Session = { me, active, can: (p) => can(active.role, p), refresh };
   const nav = NAV.filter((n) => session.can(n.perm));
   const isActive = (href: string) => (href === "/app" ? pathname === "/app" : pathname.startsWith(href));
 
-  const sidebar = (
-    <nav className="flex h-full flex-col gap-1 p-3">
-      <Link href="/app" className="mb-4 flex items-center gap-2 px-2 py-1">
-        <span className="grid h-8 w-8 place-items-center rounded-lg bg-indigo-600 text-sm font-bold text-white">3B</span>
-        <span className="text-lg font-semibold tracking-tight">ThirdBid</span>
-      </Link>
-      <label className="mb-3 px-1">
-        <span className="sr-only">Organization</span>
-        <select aria-label="Switch organization" value={active.orgId} onChange={(e) => switchOrg(e.target.value)} className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium">
-          {me.memberships.map((m) => <option key={m.orgId} value={m.orgId}>{m.orgName}</option>)}
-        </select>
-      </label>
+  const sidebar = (mini: boolean) => (
+    <nav className="flex h-full flex-col gap-0.5 p-2.5">
+      <div className={cx("mb-3 flex items-center gap-2.5 rounded-lg px-2 py-2", mini && "justify-center px-0")}>
+        <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-900 text-[12px] font-bold text-white">{initials(active.orgName)}</span>
+        {!mini && <div className="min-w-0"><p className="truncate text-sm font-semibold leading-tight">{active.orgName}</p><p className="text-[11px] leading-tight text-slate-500">ThirdBid · {ROLE_LABEL[active.role]}</p></div>}
+      </div>
       {nav.map((n) => (
-        <Link key={n.href} href={n.href} className={cx("flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition", isActive(n.href) ? "bg-indigo-50 text-indigo-700" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900")}>
-          <span aria-hidden className="w-4 text-center">{n.icon}</span>{n.label}
+        <Link key={n.href} href={n.href} title={mini ? n.label : undefined} className={cx("flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13.5px] font-medium transition", mini && "justify-center px-0 py-2", isActive(n.href) ? "bg-slate-100 text-slate-900" : "text-slate-600 hover:bg-slate-50 hover:text-slate-900")}>
+          <svg aria-hidden width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">{ICONS[n.href]}</svg>
+          {!mini && n.label}
         </Link>
       ))}
-      <div className="mt-auto rounded-xl border border-slate-200 p-3">
-        <p className="truncate text-sm font-medium">{me.user.fullName ?? me.user.email}</p>
-        <p className="truncate text-xs text-slate-500">{me.user.email}</p>
-        <p className="mt-1 inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">{ROLE_LABEL[active.role]}</p>
-        <button onClick={signOut} className="mt-3 block w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">Sign out</button>
+      {session.can("rfq.write") && (
+        <Link href="/app/rfqs/new" title={mini ? "New request" : undefined} className={cx("mt-3 flex items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[13px] font-medium text-slate-700 shadow-sm hover:bg-slate-50", mini && "px-0")}>
+          <span aria-hidden>＋</span>{!mini && "New request"}
+        </Link>
+      )}
+      <div className="mt-auto space-y-1">
+        <span className={cx("block rounded-md bg-amber-50 px-2 py-1 text-center text-[11px] font-medium text-amber-800", mini && "px-0")}>{mini ? "SBX" : "Sandbox · no real orders"}</span>
+        <button onClick={toggleCollapsed} aria-label={mini ? "Expand sidebar" : "Collapse sidebar"} className="hidden w-full items-center justify-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-50 lg:flex">
+          <span aria-hidden>{mini ? "»" : "«"}</span>{!mini && "Collapse"}
+        </button>
       </div>
     </nav>
   );
 
   return (
     <Ctx.Provider value={session}>
-      <div className="min-h-screen lg:grid lg:grid-cols-[16rem_1fr]">
-        <aside className="hidden border-r border-slate-200 bg-white lg:block"><div className="sticky top-0 h-screen">{sidebar}</div></aside>
-        {menu && (
-          <div className="fixed inset-0 z-40 lg:hidden">
-            <div className="absolute inset-0 bg-slate-900/40" onClick={() => setMenu(false)} />
-            <aside className="absolute inset-y-0 left-0 w-72 bg-white shadow-xl">{sidebar}</aside>
-          </div>
-        )}
-        <div className="min-w-0">
-          <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200 bg-white/85 px-4 py-3 backdrop-blur sm:px-6">
-            <div className="flex items-center gap-3">
-              <button aria-label="Open menu" className="grid h-9 w-9 place-items-center rounded-xl hover:bg-slate-100 lg:hidden" onClick={() => setMenu(true)}>☰</button>
-              <span className="truncate text-sm font-semibold text-slate-700">{active.orgName}</span>
-              <span className="hidden rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 sm:inline">Sandbox</span>
+      <CrumbCtx.Provider value={setCrumbTitle}>
+        <div className={cx("min-h-screen bg-slate-50/60 lg:grid", collapsed ? "lg:grid-cols-[4rem_1fr]" : "lg:grid-cols-[15rem_1fr]")}>
+          <aside className="no-print hidden border-r border-slate-200/80 bg-white lg:block"><div className="sticky top-0 h-screen">{sidebar(collapsed)}</div></aside>
+          {menu && (
+            <div className="no-print fixed inset-0 z-40 lg:hidden">
+              <div className="absolute inset-0 bg-slate-900/30" onClick={() => setMenu(false)} />
+              <aside className="absolute inset-y-0 left-0 w-72 bg-white shadow-xl">{sidebar(false)}</aside>
             </div>
-            <Bell />
-          </header>
-          <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
+          )}
+          <div className="min-w-0">
+            <header className="no-print sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur sm:px-6">
+              <div className="flex min-w-0 items-center gap-3">
+                <button aria-label="Open menu" className="grid h-8 w-8 place-items-center rounded-lg text-slate-600 hover:bg-slate-100 lg:hidden" onClick={() => setMenu(true)}>☰</button>
+                <Breadcrumbs pathname={pathname} title={crumbTitle} />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Bell />
+                <AccountMenu me={me} active={active} onSwitch={switchOrg} onSignOut={signOut} />
+              </div>
+            </header>
+            <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
+          </div>
         </div>
-      </div>
+      </CrumbCtx.Provider>
     </Ctx.Provider>
   );
 }

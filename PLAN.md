@@ -27,6 +27,21 @@ Lead **nora** (Claude Code) · Backend **maze** (Codex) · Frontend **lava** (Cu
 Kept from v1 (now org-scoped and role-checked): `GET/POST /rfqs`, `GET /rfqs/:id` (returns `BuyerRfqViewV2`), `POST /rfqs/:id/open`, `GET /rfqs/:id/candidates`, `POST /requests/parse`, `POST /invites/redeem`, `GET /supplier/rfq` (`SupplierRfqViewV2`), `POST /supplier/bids`. Removed: `POST /buyer/session`, `POST /rfqs/:id/approve`.
 New: `GET /me`, `POST /me/active-org`, `POST /orgs`, `GET /orgs/members`, `POST /orgs/members/invites`, `POST /orgs/members/accept`, `PATCH /orgs/members/:userId`, `GET|PUT /orgs/policy`, `POST /rfqs/:id/recommend`, `GET /approvals`, `POST /approvals/:id/decision`, `GET /orders`, `POST /supplier/orders/acknowledge`, `GET /notifications`, `POST /notifications/read`, `GET /audit`, `GET /dashboard`.
 
+## Phase 4 — enterprise UI (16:25 IST)
+
+| ID | Owner | Scope | Status |
+| --- | --- | --- | --- |
+| B5 | lilo | Clarify decision + migration 0003, dashboard extras, `linkOpened`, PO document APIs + tests | DONE 16:30: 54 tests + real-PG race; migration applied live |
+| U3 | nora (no live Cursor worker) | Shell (collapsible sidebar, breadcrumbs, account menu), dashboard metrics + status chart + activity, request creation examples/loading, discovery search/filters, live bidding with QR + link status, side-by-side comparison, finance clarify/history, printable PO | DONE 16:50 |
+
+Verified 16:35–16:50 IST, production build, real Supabase/OpenAI/Crustdata, headless Chrome:
+- Regression: the full multi-session flow re-passed on the new UI (sealed view, 403s, one PO under concurrent retry, acknowledgement, Orbit isolation, admin SELF_APPROVAL 403).
+- New: the dashboard metrics come from the DB (approved value, response rate 26/35, violations, status breakdown, 12 activity entries). Live bidding shows QR codes and per-supplier "link opened" while `responded` stays null. Finance "Ask a question" → manager sees it and re-requests → finance approves, with history shown. The PO document page prints to PDF (47 KB). The winning supplier acknowledges and views the PO; the losing supplier gets 404. Account-menu sign-out → 401. Collapsible sidebar works.
+- Layout: no horizontal overflow on 11 pages × 2 roles at 390 px and 1366 px. Fixed a mobile overflow caused by the comparison table's minimum width inside the grid.
+- Not done: a profile edit page (the account menu shows the profile only); a dedicated supplier-side RFQ document view.
+
+Trade-off: during bidding the buyer sees per-supplier "link opened" (no bid data). Submission status stays aggregate-only until close.
+
 ## Phase 3 — AI + data integrations (nora, 15:15–16:25 IST)
 
 | Capability | Implementation | Guardrail |

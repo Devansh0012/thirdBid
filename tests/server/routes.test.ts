@@ -1,3 +1,5 @@
+import { GET as buyerDocument } from "@/app/api/orders/[poNumber]/route";
+import { GET as supplierDocument } from "@/app/api/supplier/order/route";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -134,6 +136,7 @@ it("02 rolls back duplicate identities and allows corrected opening only once", 
 it("03 exposes only aggregate activity to the owner before close", async () => {
   const round = await setup();
   const a = await round.login(0);
+  await round.login(1); // Beta opens the link without bidding.
   await offer(a, 100);
   await offer(a, 30, bid.unitPricePaise, 1);
   const response = await round.read();
@@ -143,7 +146,7 @@ it("03 exposes only aggregate activity to the owner before close", async () => {
     id: round.id, title: "Laptops", state: "OPEN", policy, serverNow: expect.any(String),
     opensAt: expect.any(String), closesAt: round.closesAt, invitedCount: 3, respondedCount: 1,
     approval:null,order:null,createdBy:{userId:users.manager,email:"manager@example.org"},
-    suppliers: suppliers.map(s => ({ ...s, domain: s.domain.toLowerCase(), supplierId: expect.any(String), responded: null })),
+    suppliers: suppliers.map(s => ({ ...s, domain: s.domain.toLowerCase(), supplierId: expect.any(String), linkOpened:s.name!=="Gamma", responded: null })),
   });
   const stranger = other;
   await error(await view(request(stranger), round.context), 404, "NOT_FOUND");
@@ -151,6 +154,9 @@ it("03 exposes only aggregate activity to the owner before close", async () => {
   expect(await (await list(request(round.buyer))).json()).toEqual([{
     id: round.id, title: "Laptops", state: "OPEN", opensAt: data.opensAt, closesAt: data.closesAt, createdAt: expect.any(String),
   }]);
+  round.close();
+  expect((await (await round.read()).json()).suppliers).toEqual(data.suppliers.map(
+    (s:{name:string}) => ({...s,responded:s.name==="Alpha"})));
 });
 
 it("04 prevents cross-supplier reads and writes and separates buyer access", async () => {
@@ -222,7 +228,10 @@ it("05–06,13 keeps both versions, recommends only the latest and persists one 
   const [one, two] = await Promise.all(responses.map(async r => (await r.json()).order));
   expect(one).toMatchObject({ sandbox: true, revision: 2, bidVersionId: revised.id, totalPaise: 520_000_000, advancePaise: 156_000_000 });
   expect(two).toEqual(one);
-  expect((await (await dashboard(request(manager))).json()).recentOrders).toEqual([one]);
+  const summary = await (await dashboard(request(manager))).json();
+  expect(summary.recentOrders).toEqual([one]);
+  expect(summary).toMatchObject({approvedValuePaise:520_000_000,statusBreakdown:{ORDERED:1},
+    responseRate:{invited:3,responded:3},policyViolations:0});
   expect(one.poNumber).toMatch(/^SANDBOX-PO-[A-F0-9]{8}$/);
   expect((await db().query("SELECT count(*)::int AS n FROM purchase_orders"))[0]).toEqual({ n: 1 });
   expect(await (await round.read()).json()).toMatchObject({ state: "ORDERED", order: one });
@@ -304,6 +313,8 @@ it("isolates sealed activity, recommendations, decisions, orders and notificatio
   await db().query("UPDATE organization_members SET role='FINANCE_APPROVER' WHERE user_id=$1",[users.other]);
   try {
     await error(await decision(pending.id,other),404,"NOT_FOUND");
+    await error(await decide(request(other,{decision:"CLARIFY",comment:"Check terms"}),
+      {params:Promise.resolve({id:pending.id})}),404,"NOT_FOUND");
     expect((await (await decision(pending.id)).json()).order.status).toBe("ISSUED");
     expect(await (await orders(request(other))).json()).toEqual([]);
     expect(await (await audit(request(other))).json()).toEqual([]);
@@ -419,4 +430,98 @@ it("syncs changed profile fields on the next identity read", async () => {
   expect((await me(request(manager))).status).toBe(200);
   expect(await db().query("SELECT email,full_name FROM profiles WHERE id=$1",[users.manager]))
     .toEqual([{email:"manager@example.org",full_name:null}]);
+});
+
+it("requires a finance clarification comment, notifies once, and allows a fresh recommendation", async () => {
+  const round = await three();
+  const revised = await offer(round.a,30,bid.unitPricePaise,1);
+  round.close();
+  const pending = await (await recommend(request(admin,{bidVersionId:revised.id}),round.context)).json();
+  const clarify = (who:string,comment?:string) => decide(request(who,{decision:"CLARIFY",comment}),
+    {params:Promise.resolve({id:pending.id})});
+  const question = "Confirm the delivery date.";
+  await error(await clarify(manager,question),403,"FORBIDDEN");
+  await error(await clarify(admin,question),403,"SELF_APPROVAL");
+  await error(await clarify(finance),422,"VALIDATION_FAILED");
+  await error(await clarify(finance,"   "),422,"VALIDATION_FAILED");
+  await expect(db().query(`UPDATE approvals SET status='CLARIFICATION_REQUESTED',comment=$2,
+    decided_by=requested_by,decided_at=now() WHERE id=$1`,[pending.id,question])).rejects.toMatchObject({code:"23514"});
+  await expect(db().query(`UPDATE approvals SET status='CLARIFICATION_REQUESTED',comment=' ',
+    decided_by=$2,decided_at=now() WHERE id=$1`,[pending.id,users.finance])).rejects.toMatchObject({code:"23514"});
+  const result = await (await clarify(finance,question)).json();
+  expect(result).toMatchObject({approval:{id:pending.id,status:"CLARIFICATION_REQUESTED",comment:question,
+    decidedBy:{userId:users.finance}},order:null});
+  expect(await (await clarify(finance,question)).json()).toEqual(result);
+  expect(await (await approvals(request(admin,undefined,"?status=CLARIFICATION_REQUESTED"))).json()).toEqual([result.approval]);
+  const messages = (await (await notices(request(admin))).json()).items;
+  expect(messages.filter((n:{kind:string})=>n.kind==="APPROVAL_DECIDED")).toEqual([
+    expect.objectContaining({href:"/app/rfqs/"+round.id})]);
+  expect(await db().query("SELECT actor_id FROM audit_logs WHERE action='CLARIFICATION_REQUESTED' AND entity_id=$1",
+    [round.id])).toEqual([{actor_id:users.finance}]);
+  expect(await (await orders(request(manager))).json()).toEqual([]);
+  const next = await (await round.order(revised.id)).json();
+  expect(next.status).toBe("PENDING");
+  expect(next.id).not.toBe(pending.id);
+  await error(await decision(pending.id),409,"APPROVAL_NOT_PENDING");
+  expect((await (await decision(next.id)).json()).order.approvalId).toBe(next.id);
+});
+
+it("limits dashboard activity and counts latest noneligible bids only after close", async () => {
+  const round = await setup();
+  const a = await round.login(0);
+  const b = await round.login(1);
+  await offer(a,100);
+  await offer(a,80,bid.unitPricePaise,1);
+  expect((await submit(request(b,{ ...bid,expectedRevision:0,gstInvoice:null }))).status).toBe(201);
+  const read = async (who=manager) => (await dashboard(request(who))).json();
+  const early = await read();
+  expect(early).toMatchObject({approvedValuePaise:0,responseRate:{invited:0,responded:0},policyViolations:0,
+    statusBreakdown:{DRAFT:0,OPEN:1,CLOSED:0,ORDERED:0}});
+  expect(JSON.stringify(early)).not.toMatch(/Alpha|Beta|QUOTE_RECEIVED|520000000|INELIGIBLE/);
+  expect(early.recentActivity).toContainEqual(expect.objectContaining({
+    actor:"manager@example.org",entity:"request",entityId:round.id,action:"RFQ_OPENED",href:"/app/rfqs/"+round.id}));
+  round.close();
+  const closed = await read();
+  expect(closed).toMatchObject({responseRate:{invited:3,responded:2},policyViolations:2,
+    policy:{ineligibleQuotes:1,quotesTotal:2},statusBreakdown:{DRAFT:0,OPEN:0,CLOSED:1,ORDERED:0}});
+  expect(closed.recentActivity).toContainEqual(expect.objectContaining({actor:"Supplier",action:"QUOTE_RECEIVED"}));
+  expect(await read(other)).toMatchObject({responseRate:{invited:0,responded:0},policyViolations:0,recentActivity:[]});
+  await db().query(`INSERT INTO audit_logs(org_id,actor_id,action,entity,entity_id,created_at)
+    SELECT $1,$2,'TEST_'||n,'organization',$1,now()+n*interval '1 minute' FROM generate_series(1,13) n`,
+    [org,users.manager]);
+  const latest = (await read()).recentActivity;
+  expect(latest).toHaveLength(12);
+  expect(latest[0].action).toBe("TEST_13");
+  expect(latest[11].action).toBe("TEST_2");
+});
+
+it("serves the same PO document only to buyer members and the winning invitation", async () => {
+  const round = await three();
+  const revised = await offer(round.a,30,bid.unitPricePaise,1);
+  await error(await supplierDocument(request(round.a)),404,"NOT_FOUND");
+  round.close();
+  const pending = await (await round.order(revised.id)).json();
+  const comment = "Terms reviewed";
+  const {order} = await (await decide(request(finance,{decision:"APPROVE",comment}),
+    {params:Promise.resolve({id:pending.id})})).json();
+  const read = (who:string,poNumber=order.poNumber) => buyerDocument(request(who),{params:Promise.resolve({poNumber})});
+  const expected = {order,buyer:{orgName:"Acme"},supplier:{name:"Alpha",domain:"alpha.example"},
+    item:{description:policy.itemDescription,quantity:policy.quantity,unitPricePaise:bid.unitPricePaise},policy,
+    approval:{requestedBy:"manager@example.org",requestedAt:pending.requestedAt,decidedBy:"finance@example.org",
+      decidedAt:order.approvedAt,comment}};
+  expect(await (await read(manager)).json()).toEqual(expected);
+  expect(await (await read(finance)).json()).toEqual(expected);
+  expect(await (await supplierDocument(request(round.a))).json()).toEqual(expected);
+  await error(await read(other),404,"NOT_FOUND");
+  await error(await read(manager,"unknown"),404,"NOT_FOUND");
+  await error(await read(round.a),401,"UNAUTHENTICATED");
+  await error(await supplierDocument(request(manager)),401,"UNAUTHENTICATED");
+  await error(await supplierDocument(request(round.b)),404,"NOT_FOUND");
+  await error(await supplierDocument(request(round.b,undefined,"?supplierId="+order.supplierId)),403,"FORBIDDEN");
+  const second = await setup();
+  await error(await supplierDocument(request(await second.login(0))),404,"NOT_FOUND");
+  const acknowledged = await (await acknowledge(request(round.a,{}))).json();
+  expect((await (await supplierDocument(request(round.a))).json()).order).toEqual(acknowledged);
+  vi.setSystemTime(new Date(+new Date(round.closesAt)+7*86400000));
+  await error(await supplierDocument(request(round.a)),403,"FORBIDDEN");
 });

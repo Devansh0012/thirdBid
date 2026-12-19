@@ -6,8 +6,8 @@ import { api, handleAuthError } from "@/lib/api-client";
 import type { Approval, ApprovalStatus } from "@/lib/contract";
 import { formatINR, formatIST } from "@/lib/format";
 
-const TABS: (ApprovalStatus | "ALL")[] = ["PENDING", "APPROVED", "REJECTED", "ALL"];
-const STATUS_STYLE: Record<ApprovalStatus, string> = { PENDING: "bg-amber-100 text-amber-800", APPROVED: "bg-emerald-100 text-emerald-800", REJECTED: "bg-rose-100 text-rose-800" };
+const TABS: (ApprovalStatus | "ALL")[] = ["PENDING", "CLARIFICATION_REQUESTED", "APPROVED", "REJECTED", "ALL"];
+const STATUS_STYLE: Record<ApprovalStatus, string> = { PENDING: "bg-amber-100 text-amber-800", APPROVED: "bg-emerald-100 text-emerald-800", REJECTED: "bg-rose-100 text-rose-800", CLARIFICATION_REQUESTED: "bg-sky-100 text-sky-800" };
 
 export default function ApprovalsPage() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("PENDING");
@@ -22,7 +22,7 @@ export default function ApprovalsPage() {
         <p className="text-sm text-slate-600">Every purchase order needs a finance decision. The person who recommended a supplier cannot approve it.</p>
       </div>
       <div className="flex gap-1 overflow-x-auto rounded-xl bg-slate-100 p-1 text-sm">
-        {TABS.map((t) => <button key={t} onClick={() => setTab(t)} className={cx("rounded-lg px-3 py-1.5 font-medium", tab === t ? "bg-white shadow-sm" : "text-slate-600")}>{t === "ALL" ? "All" : t[0] + t.slice(1).toLowerCase()}</button>)}
+        {TABS.map((t) => <button key={t} onClick={() => setTab(t)} className={cx("rounded-lg px-3 py-1.5 font-medium", tab === t ? "bg-white shadow-sm" : "text-slate-600")}>{t === "ALL" ? "All" : t === "CLARIFICATION_REQUESTED" ? "Clarification" : t[0] + t.slice(1).toLowerCase()}</button>)}
       </div>
       <ErrorBanner error={error} />
       <Card>
