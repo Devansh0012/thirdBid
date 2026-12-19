@@ -1,0 +1,8 @@
+import type { NextRequest } from "next/server";
+import { requireBuyer } from "@/server/buyer";
+import { buyerView } from "@/server/comparison";
+import { type RfqContext, withErrors } from "@/server/http";
+
+export function GET(request: NextRequest, context: RfqContext) {
+  return withErrors(async () => Response.json(buyerView((await context.params).id, requireBuyer(request))));
+}
