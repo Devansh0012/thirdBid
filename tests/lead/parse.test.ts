@@ -47,3 +47,12 @@ describe("rules fallback: per-unit budgets and relative dates", () => {
     expect(parseRequest("Need 50 laptops. Maximum ₹60 lakh including taxes.").fields.maxTotalPaise).toBe(600_000_000);
   });
 });
+
+describe("rules fallback: plural declarations (QA 19 Dec)", () => {
+  it("recognises 'GST invoices are mandatory' and 'warranty ... mandatory'", () => {
+    const r = parseRequest("We need 50 laptops for Bengaluru within 10 days. Budget is ₹60 lakh. Maximum advance payment is 30%. Manufacturer warranty and GST invoices are mandatory.");
+    expect(r.fields.requireGstInvoice).toBe(true);
+    expect(r.fields.requireWarranty).toBe(true);
+    expect(r.fields.maxAdvancePercent).toBe(30);
+  });
+});

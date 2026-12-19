@@ -132,7 +132,7 @@ export function parseRequest(text: string): ParseResponse {
 
   const war = t.match(/[^.]*\bwarranty\b[^.,]*/i);
   if (war) { fields.requireWarranty = !/\b(no|without|not required)\b[^.]*warranty|warranty[^.]*not required/i.test(war[0]); evidence.requireWarranty = war[0].trim(); }
-  const gst = t.match(/\bGST\s*invoice\b/i);
+  const gst = t.match(/\bGST\s*invoices?\b/i);
   if (gst) { fields.requireGstInvoice = true; evidence.requireGstInvoice = gst[0]; }
 
   const minSup = t.match(/\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:eligible\s+|qualified\s+|valid\s+)?(?:suppliers|vendors|bids|quotes|quotations)\b/i);

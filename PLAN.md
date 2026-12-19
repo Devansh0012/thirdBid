@@ -27,6 +27,10 @@ Lead **nora** (Claude Code) · Backend **maze** (Codex) · Frontend **lava** (Cu
 Kept from v1 (now org-scoped and role-checked): `GET/POST /rfqs`, `GET /rfqs/:id` (returns `BuyerRfqViewV2`), `POST /rfqs/:id/open`, `GET /rfqs/:id/candidates`, `POST /requests/parse`, `POST /invites/redeem`, `GET /supplier/rfq` (`SupplierRfqViewV2`), `POST /supplier/bids`. Removed: `POST /buyer/session`, `POST /rfqs/:id/approve`.
 New: `GET /me`, `POST /me/active-org`, `POST /orgs`, `GET /orgs/members`, `POST /orgs/members/invites`, `POST /orgs/members/accept`, `PATCH /orgs/members/:userId`, `GET|PUT /orgs/policy`, `POST /rfqs/:id/recommend`, `GET /approvals`, `POST /approvals/:id/decision`, `GET /orders`, `POST /supplier/orders/acknowledge`, `GET /notifications`, `POST /notifications/read`, `GET /audit`, `GET /dashboard`.
 
+## Phase 5 — integration QA (16:45–17:10 IST)
+
+Results: [docs/qa/2026-12-19-integration-qa.md](docs/qa/2026-12-19-integration-qa.md). Primary five-participant scenario 23/23, persistence 4/4, edge cases 22/23 (the one failure was a harness timing artifact, re-verified correct in isolation), layout scan clean. Fixed: plural "GST invoices" in the rules fallback, field identifiers in supplier-assist prose, flaky test hook timeout.
+
 ## Phase 4 — enterprise UI (16:25 IST)
 
 | ID | Owner | Scope | Status |

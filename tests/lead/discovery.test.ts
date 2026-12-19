@@ -17,7 +17,7 @@ beforeAll(async () => {
   await db.query("INSERT INTO profiles(id,email,full_name) VALUES ($1,'m@x.example','M')", [USER]);
   await db.query("INSERT INTO organizations(id,name,slug) VALUES ($1,'Org','org')", [ORG]);
   await db.query(`INSERT INTO procurement_requests(id,org_id,created_by,title,state,policy_snapshot) VALUES ($1,$2,$3,'Chairs','DRAFT',$4::jsonb)`, [REQ, ORG, USER, JSON.stringify(policy)]);
-});
+}, 30_000); // PGlite boot + all migrations can exceed the 10 s default under a parallel full run
 afterEach(() => { setCrustdataFetchForTests(undefined); setAiParserForTests(undefined); vi.unstubAllEnvs(); });
 
 describe("crustdata client", () => {

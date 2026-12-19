@@ -62,3 +62,13 @@ describe("AI prose with deterministic fallbacks", () => {
     expect(r.facts.map((f) => f.eligibility)).toEqual(["ELIGIBLE", "INELIGIBLE"]);
   });
 });
+
+describe("supplier assist wording (QA 19 Dec)", () => {
+  it("sends plain-language term names to the model, never field identifiers", async () => {
+    let sent = "";
+    setAiParserForTests(async ({ input }) => { sent = input; return { output_parsed: { overall: "Revise the advance payment to 25%.", explanations: [] } }; });
+    await generateSupplierAssist(P, bad);
+    expect(sent).toContain("advance payment");
+    expect(sent).not.toMatch(/advancePercent|unitPricePaise|arrivalDate|manufacturerWarranty/);
+  });
+});
