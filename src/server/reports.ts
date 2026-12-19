@@ -1,10 +1,11 @@
 import { z } from "zod";
 import type { AuditEntry, DashboardResponse, Notification } from "@/lib/contract";
-import type { Buyer } from "./buyer";
+import type { NextRequest } from "next/server";
+import { buyerRead, type Buyer } from "./buyer";
 import { db, money, type Sql } from "./db";
 import { fail, validate } from "./http";
-import { approvals, orders } from "./orders";
-import { listRfqs } from "./rfqs";
+import { approvals, approvalSelect, orderSelect, approvalFromJson, orderFromJson } from "./orders";
+import { roundColumns } from "./rfqs";
 
 export function approvalList(buyer: Buyer, status: string | null) {
   return approvals(buyer.orgId,{status:status === null ? undefined : validate(z.enum(["PENDING","APPROVED","REJECTED"]),status)});
@@ -16,11 +17,17 @@ async function unreadCount(sql: Sql, buyer: Buyer) {
   return row!.n;
 }
 
-export async function notifications(buyer: Buyer, unread: boolean) {
-  const items = await db().query<Notification>(`SELECT id,kind,title,body,href,created_at AS "createdAt",read_at AS "readAt"
-    FROM notifications WHERE org_id=$1 AND user_id=$2 AND (NOT $3::boolean OR read_at IS NULL)
-    ORDER BY created_at DESC LIMIT 100`,[buyer.orgId,buyer.userId,unread]);
-  return {items,unreadCount:await unreadCount(db(),buyer)};
+export async function notifications(request: NextRequest, unread: boolean) {
+  const {value} = await buyerRead<{items:Notification[];unreadCount:number}>(request,"rfq.read",`
+    SELECT (SELECT count(*)::int FROM notifications
+      WHERE org_id=m."orgId" AND user_id=m."userId" AND read_at IS NULL) AS "unreadCount",
+      ARRAY(SELECT row_to_json(n) FROM (
+        SELECT id,kind,title,body,href,created_at AS "createdAt",read_at AS "readAt"
+        FROM notifications WHERE org_id=m."orgId" AND user_id=m."userId" AND (NOT $4::boolean OR read_at IS NULL)
+        ORDER BY created_at DESC LIMIT 100
+      ) n) AS items`,[unread]);
+  return { unreadCount:value!.unreadCount, items:value!.items.map(n => ({ ...n,
+    createdAt:new Date(n.createdAt).toISOString(),readAt:n.readAt && new Date(n.readAt).toISOString() })) };
 }
 
 export function markRead(buyer: Buyer, input: unknown) {
@@ -43,29 +50,42 @@ export function auditLog(buyer: Buyer, id: string | null) {
     ORDER BY a.created_at DESC LIMIT 200`,[buyer.orgId,id,new Date()]);
 }
 
-export function dashboard(buyer: Buyer): Promise<DashboardResponse> {
-  return db().tx(async sql => {
-    const now = new Date();
-    const rfqs = await listRfqs(buyer,sql,now);
-    const pending = await approvals(buyer.orgId,{status:"PENDING"},sql);
-    const issued = await orders(buyer.orgId,undefined,undefined,sql);
-    const [policy] = await sql.query<DashboardResponse["policy"]>(`
+export async function dashboard(request: NextRequest): Promise<DashboardResponse> {
+  const now = new Date();
+  const {buyer,value} = await buyerRead<Omit<DashboardResponse,"role">>(request,"dashboard.read",`
+    WITH rfqs AS (SELECT ${roundColumns("$4")} FROM procurement_requests r WHERE r.org_id=m."orgId"),
+    pending AS (${approvalSelect} WHERE r.org_id=m."orgId" AND a.status='PENDING'),
+    issued AS (${orderSelect} WHERE r.org_id=m."orgId"),
+    policy AS (
       SELECT count(*) FILTER (WHERE prev.eligibility <> 'ELIGIBLE')::int AS "revisionsAfterFinding",
         count(*) FILTER (WHERE v.revision=q.latest_revision AND v.eligibility='INELIGIBLE')::int AS "ineligibleQuotes",
         count(*) FILTER (WHERE v.revision=q.latest_revision)::int AS "quotesTotal"
       FROM procurement_requests r JOIN quotations q ON q.request_id=r.id
       JOIN quotation_revisions v ON v.quotation_id=q.id
       LEFT JOIN quotation_revisions prev ON prev.quotation_id=q.id AND prev.revision=v.revision-1
-      WHERE r.org_id=$1 AND r.closes_at <= $2`,[buyer.orgId,now]);
-    const count = (state:string) => rfqs.filter(r => r.state===state).length;
-    const recent = issued.filter(o => +new Date(o.approvedAt) >= +now-30*86400000);
-    return {
-      role:buyer.role,
-      counts:{draft:count("DRAFT"),open:count("OPEN"),closed:count("CLOSED"),ordered:count("ORDERED"),
-        pendingApprovals:pending.length,unacknowledgedOrders:issued.filter(o => o.status==="ISSUED").length},
-      spend:{orderedTotalPaise:money(issued.reduce((sum,o)=>sum+o.totalPaise,0)),orderedCount:issued.length,
-        last30DaysPaise:money(recent.reduce((sum,o)=>sum+o.totalPaise,0))},
-      policy:policy!,recentRfqs:rfqs.slice(0,5),pendingApprovals:pending,recentOrders:issued.slice(0,5),
-    };
-  });
+      WHERE r.org_id=m."orgId" AND r.closes_at <= $4
+    )
+    SELECT (SELECT json_build_object(
+        'draft',count(*) FILTER (WHERE state='DRAFT'),'open',count(*) FILTER (WHERE state='OPEN'),
+        'closed',count(*) FILTER (WHERE state='CLOSED'),'ordered',count(*) FILTER (WHERE state='ORDERED'),
+        'pendingApprovals',(SELECT count(*) FROM pending),
+        'unacknowledgedOrders',(SELECT count(*) FROM issued WHERE status='ISSUED')
+      ) FROM rfqs) AS counts,
+      (SELECT json_build_object(
+        'orderedTotalPaise',COALESCE(sum("totalPaise"),0),'orderedCount',count(*),
+        'last30DaysPaise',COALESCE(sum("totalPaise") FILTER (WHERE "approvedAt">=$5),0)
+      ) FROM issued) AS spend,
+      (SELECT row_to_json(policy) FROM policy) AS policy,
+      ARRAY(SELECT row_to_json(x) FROM rfqs x ORDER BY "createdAt" DESC,id LIMIT 5) AS "recentRfqs",
+      ARRAY(SELECT row_to_json(x) FROM pending x ORDER BY "requestedAt" DESC) AS "pendingApprovals",
+      ARRAY(SELECT row_to_json(x) FROM issued x ORDER BY "approvedAt" DESC LIMIT 5) AS "recentOrders"`,
+    [now,new Date(+now-30*86400000)]);
+  const {counts,spend,policy,recentRfqs,pendingApprovals,recentOrders} = value!;
+  return {
+    role:buyer.role,counts,policy,
+    spend:{ ...spend,orderedTotalPaise:money(spend.orderedTotalPaise),last30DaysPaise:money(spend.last30DaysPaise) },
+    recentRfqs:recentRfqs.map(r => ({ ...r,createdAt:new Date(r.createdAt).toISOString(),
+      opensAt:r.opensAt && new Date(r.opensAt).toISOString(),closesAt:r.closesAt && new Date(r.closesAt).toISOString() })),
+    pendingApprovals:pendingApprovals.map(approvalFromJson),recentOrders:recentOrders.map(orderFromJson),
+  };
 }

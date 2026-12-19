@@ -1,45 +1,75 @@
 import { randomBytes } from "node:crypto";
 import type { BuyerRfqViewV2, SupplierResult, SupplierSource } from "@/lib/contract";
-import type { Buyer } from "./buyer";
+import type { NextRequest } from "next/server";
+import { buyerRead, type Buyer } from "./buyer";
 import { db, type Sql } from "./db";
 import { decide } from "./evaluator";
 import { audit, notify, rfqLink } from "./events";
 import { fail } from "./http";
-import { approvals, orders } from "./orders";
-import { lockRound, round } from "./rfqs";
-import { versions } from "./supplier";
+import { approvals, orders, approvalSelect, orderSelect, approvalFromJson, orderFromJson } from "./orders";
+import { lockRound, roundColumns, type Round } from "./rfqs";
+import { versions, historySql, type StoredVersion } from "./supplier";
 
 type Participant = {
-  supplierId:string; name:string; domain:string|null; source:SupplierSource; invitationId:string; submitted:boolean;
+  supplierId:string; name:string; domain:string|null; source:SupplierSource; history:StoredVersion[]|null; submitted:boolean;
 };
+type Snapshot = Pick<Round,"id"|"title"|"state"|"policy"|"opensAt"|"closesAt"|"createdBy"> &
+  Pick<BuyerRfqViewV2,"approval"|"order"> & {participants:Participant[]; closed:boolean};
 
-async function comparison(sql: Sql, id: string, buyer: Buyer): Promise<BuyerRfqViewV2> {
-  const now = new Date();
-  const { title,state,policy,opensAt,closesAt,createdBy } = await round(sql,id,buyer.orgId,now);
-  const closed = state === "CLOSED" || state === "ORDERED";
-  const participants = await sql.query<Participant>(`SELECT s.id AS "supplierId",s.name,s.domain,s.source,i.id AS "invitationId",
-    q.id IS NOT NULL AS submitted FROM supplier_invitations i JOIN suppliers s ON s.id=i.supplier_id
-    LEFT JOIN quotations q ON q.invitation_id=i.id WHERE i.request_id=$1 AND i.org_id=$2 ORDER BY s.name,s.id`, [id,buyer.orgId]);
+// Locked writes already have an authorized buyer. Polling reads resolve membership in this same statement.
+function snapshotSql(locked: boolean) {
+  const now = locked ? "$2" : "$4";
+  return `WITH target AS (
+    SELECT ${roundColumns(now)},r.org_id,r.policy_snapshot AS policy,
+      json_build_object('userId',p.id,'email',p.email) AS "createdBy",
+      r.state <> 'DRAFT' AND r.closes_at <= ${now} AS closed
+    FROM procurement_requests r JOIN profiles p ON p.id=r.created_by
+    WHERE r.org_id=${locked ? "$1" : 'm."orgId"'} AND r.id::text=${locked ? "$3" : "$5"}
+  )
+  SELECT t.*,
+    (SELECT COALESCE(json_agg(json_build_object(
+        'supplierId',s.id,'name',s.name,'domain',s.domain,'source',s.source,'submitted',q.id IS NOT NULL,
+        'history',CASE WHEN t.closed THEN (${historySql}) END
+      ) ORDER BY s.name,s.id),'[]')
+      FROM supplier_invitations i JOIN suppliers s ON s.id=i.supplier_id
+      LEFT JOIN quotations q ON q.invitation_id=i.id WHERE i.request_id=t.id AND i.org_id=t.org_id) AS participants,
+    CASE WHEN t.closed THEN (SELECT row_to_json(a) FROM (${approvalSelect}
+      WHERE r.org_id=t.org_id AND r.id=t.id ORDER BY a.requested_at DESC LIMIT 1) a) END AS approval,
+    CASE WHEN t.closed THEN (SELECT row_to_json(po) FROM (${orderSelect}
+      WHERE r.org_id=t.org_id AND r.id=t.id) po) END AS "order"
+  FROM target t`;
+}
+
+function buildView(row: Snapshot | null | undefined, now: Date): BuyerRfqViewV2 {
+  if (!row) fail("NOT_FOUND","Request not found.");
+  const {id,title,state,policy,opensAt,closesAt,createdBy,participants,closed} = row;
   const view: BuyerRfqViewV2 = {
-    id,title,state,policy,opensAt,closesAt,createdBy,serverNow:now.toISOString(),approval:null,order:null,
+    id,title,state,policy,createdBy,serverNow:now.toISOString(),approval:null,order:null,
+    opensAt:opensAt && new Date(opensAt).toISOString(),closesAt:closesAt && new Date(closesAt).toISOString(),
     invitedCount:participants.length,respondedCount:participants.filter(p => p.submitted).length,
     suppliers:participants.map(({supplierId,name,domain,source,submitted}) =>
       ({supplierId,name,domain,source,responded:closed ? submitted : null})),
   };
   if (!closed) return view;
-  const results: SupplierResult[] = [];
-  for (const {supplierId,name,domain,source,invitationId} of participants) {
-    const history = await versions(sql,invitationId,policy);
-    results.push({supplierId,name,domain,source,versions:history,latest:history.at(-1) ?? null});
-  }
+  const results: SupplierResult[] = participants.map(({supplierId,name,domain,source,history}) => {
+    const bids = versions(history!,policy);
+    return {supplierId,name,domain,source,versions:bids,latest:bids.at(-1) ?? null};
+  });
   const latest = results.flatMap(r => r.latest ? [{ ...r.latest,supplierId:r.supplierId }] : []);
   return { ...view,results,decision:decide(policy,latest),
-    approval:(await approvals(buyer.orgId,{requestId:id},sql))[0] ?? null,
-    order:(await orders(buyer.orgId,id,undefined,sql))[0] ?? null };
+    approval:row.approval && approvalFromJson(row.approval),order:row.order && orderFromJson(row.order) };
 }
 
-export function buyerView(id: string, buyer: Buyer) {
-  return db().tx(sql => comparison(sql,id,buyer));
+async function comparison(sql: Sql, id: string, buyer: Buyer) {
+  const now = new Date();
+  const [row] = await sql.query<Snapshot>(snapshotSql(true),[buyer.orgId,now,id]);
+  return buildView(row,now);
+}
+
+export async function buyerView(id: string, request: NextRequest) {
+  const now = new Date();
+  const {value} = await buyerRead<Snapshot>(request,"rfq.read",snapshotSql(false),[now,id]);
+  return buildView(value,now);
 }
 
 export function recommend(id: string, buyer: Buyer, input: {bidVersionId:string;note?:string}) {

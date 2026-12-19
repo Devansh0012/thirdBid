@@ -5,11 +5,11 @@ import { audit, notify, rfqLink } from "./events";
 import { fail } from "./http";
 
 export type Round = RfqSummary & { policy: Policy; createdBy: {userId:string; email:string}; orgName:string };
-const columns = `r.id,r.title,r.created_at AS "createdAt",r.opens_at AS "opensAt",r.closes_at AS "closesAt",
-  CASE WHEN r.state='OPEN' AND r.closes_at <= $2 THEN 'CLOSED' ELSE r.state END AS state`;
+export const roundColumns = (now: "$2" | "$4") => `r.id,r.title,r.created_at AS "createdAt",r.opens_at AS "opensAt",r.closes_at AS "closesAt",
+  CASE WHEN r.state='OPEN' AND r.closes_at <= ${now} THEN 'CLOSED' ELSE r.state END AS state`;
 
 export async function round(sql: Sql, id: string, orgId: string, now: Date): Promise<Round> {
-  const [row] = await sql.query<Round>(`SELECT ${columns}, r.policy_snapshot AS policy, o.name AS "orgName",
+  const [row] = await sql.query<Round>(`SELECT ${roundColumns("$2")}, r.policy_snapshot AS policy, o.name AS "orgName",
     jsonb_build_object('userId',p.id,'email',p.email) AS "createdBy"
     FROM procurement_requests r JOIN profiles p ON p.id=r.created_by JOIN organizations o ON o.id=r.org_id
     WHERE r.org_id=$1 AND r.id::text=$3`, [orgId,now,id]);
@@ -23,7 +23,7 @@ export async function lockRound(sql: Sql, id: string, orgId: string) {
 }
 
 export function listRfqs(buyer: Buyer, sql: Sql = db(), now = new Date()) {
-  return sql.query<RfqSummary>(`SELECT ${columns} FROM procurement_requests r WHERE r.org_id=$1 ORDER BY r.created_at DESC,r.id`,
+  return sql.query<RfqSummary>(`SELECT ${roundColumns("$2")} FROM procurement_requests r WHERE r.org_id=$1 ORDER BY r.created_at DESC,r.id`,
     [buyer.orgId,now]);
 }
 

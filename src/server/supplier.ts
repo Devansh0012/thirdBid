@@ -4,8 +4,8 @@ import { db, digest, token, type Sql } from "./db";
 import { audit, notify, rfqLink } from "./events";
 import { evaluateBid } from "./evaluator";
 import { fail, sessionResponse } from "./http";
-import { orders } from "./orders";
-import { lockRound, round } from "./rfqs";
+import { orders, orderFromJson, orderSelect } from "./orders";
+import { lockRound, round, roundColumns, type Round } from "./rfqs";
 
 type Invite = { id:string; request_id:string; expires_at:Date; redeemed_at:Date|null };
 type Session = { invitationId:string; orgId:string; rfqId:string; supplierId:string; name:string };
@@ -32,43 +32,63 @@ export function checkScope(value: unknown) {
   }
 }
 
-async function requireSupplier(sql: Sql, request: NextRequest, lock = false) {
+function sessionToken(request: NextRequest) {
   checkScope(Object.fromEntries(request.nextUrl.searchParams));
   const value = request.cookies.get(SUPPLIER_COOKIE)?.value;
   if (!value) fail("UNAUTHENTICATED","Redeem an invitation first.");
+  return value;
+}
+
+async function lockSupplier(sql: Sql, request: NextRequest) {
+  const value = sessionToken(request);
   const [session] = await sql.query<Session & {expires:Date}>(`SELECT i.id AS "invitationId",i.org_id AS "orgId",
     i.request_id AS "rfqId",s.id AS "supplierId",s.name,i.session_expires_at AS expires
     FROM supplier_invitations i JOIN suppliers s ON s.id=i.supplier_id WHERE i.session_digest=$1
-    ${lock ? "FOR UPDATE OF i" : ""}`, [digest(value)]);
+    FOR UPDATE OF i`, [digest(value)]);
   if (!session || session.expires <= new Date()) fail("FORBIDDEN","Supplier session is invalid or expired.");
   return session;
 }
 
-export async function versions(sql: Sql, invitationId: string, policy: Policy): Promise<BidVersion[]> {
-  const rows = await sql.query<{id:string;revision:number;submittedAt:Date;fields:BidFields}>(`
-    SELECT v.id,v.revision,v.submitted_at AS "submittedAt",v.fields FROM quotation_revisions v
-    JOIN quotations q ON q.id=v.quotation_id WHERE q.invitation_id=$1 ORDER BY v.revision`,[invitationId]);
-  return rows.map(row => ({ ...row, submittedAt:row.submittedAt.toISOString(), ...evaluateBid(policy,row.fields) }));
+export type StoredVersion = {id:string;revision:number;submittedAt:string;fields:BidFields};
+
+// Correlate with exactly one invitation. Never aggregate competitors into a supplier response.
+export const historySql = `SELECT COALESCE(json_agg(json_build_object(
+  'id',v.id,'revision',v.revision,'submittedAt',v.submitted_at,'fields',v.fields
+) ORDER BY v.revision),'[]') FROM quotation_revisions v
+JOIN quotations q ON q.id=v.quotation_id WHERE q.invitation_id=i.id`;
+
+export function versions(rows: StoredVersion[], policy: Policy): BidVersion[] {
+  return rows.map(row => ({ ...row, submittedAt:new Date(row.submittedAt).toISOString(), ...evaluateBid(policy,row.fields) }));
 }
 
-export function supplierView(request: NextRequest): Promise<SupplierRfqViewV2> {
-  return db().tx(async sql => {
-    const s = await requireSupplier(sql,request);
-    const now = new Date();
-    const { id,title,state,policy,closesAt,orgName } = await round(sql,s.rfqId,s.orgId,now);
-    if (!closesAt) fail("BIDDING_NOT_OPEN","This RFQ has not opened.");
-    return {
-      rfq:{ id,title,state,policy,closesAt,serverNow:now.toISOString(),buyerName:orgName },
-      supplier:{ id:s.supplierId,name:s.name },
-      versions:await versions(sql,s.invitationId,policy),
-      order:(await orders(s.orgId,id,s.supplierId,sql))[0] ?? null,
-    };
-  });
+export async function supplierView(request: NextRequest): Promise<SupplierRfqViewV2> {
+  const value = sessionToken(request);
+  const now = new Date();
+  const [row] = await db().query<Omit<Round,"createdBy"> & {expires:Date; supplierId:string; name:string; history:StoredVersion[];
+    award:SupplierRfqViewV2["order"]}>(`
+    SELECT ${roundColumns("$2")},r.policy_snapshot AS policy,o.name AS "orgName",
+      i.session_expires_at AS expires,s.id AS "supplierId",s.name,(${historySql}) AS history,
+      (SELECT row_to_json(po) FROM (${orderSelect}
+        WHERE r.org_id=i.org_id AND r.id=i.request_id AND s.id=i.supplier_id) po) AS award
+    FROM supplier_invitations i
+    JOIN suppliers s ON s.id=i.supplier_id
+    JOIN procurement_requests r ON r.id=i.request_id AND r.org_id=i.org_id
+    JOIN organizations o ON o.id=i.org_id
+    WHERE i.session_digest=$1 AND i.session_expires_at>$2`,[digest(value),now]);
+  if (!row || row.expires <= new Date()) fail("FORBIDDEN","Supplier session is invalid or expired.");
+  const { id,title,state,policy,closesAt,orgName } = row;
+  if (!closesAt) fail("BIDDING_NOT_OPEN","This RFQ has not opened.");
+  return {
+    rfq:{ id,title,state,policy,closesAt,serverNow:now.toISOString(),buyerName:orgName },
+    supplier:{ id:row.supplierId,name:row.name },
+    versions:versions(row.history,policy),
+    order:row.award && orderFromJson(row.award),
+  };
 }
 
 export function submitBid(request: NextRequest, input: BidSubmission): Promise<BidVersion> {
   return db().tx(async sql => {
-    const s = await requireSupplier(sql,request,true);
+    const s = await lockSupplier(sql,request);
     await lockRound(sql,s.rfqId,s.orgId);
     const now = new Date();
     const rfq = await round(sql,s.rfqId,s.orgId,now);
@@ -94,7 +114,7 @@ export function submitBid(request: NextRequest, input: BidSubmission): Promise<B
 
 export function acknowledge(request: NextRequest) {
   return db().tx(async sql => {
-    const s = await requireSupplier(sql,request,true);
+    const s = await lockSupplier(sql,request);
     const [order] = await orders(s.orgId,s.rfqId,s.supplierId,sql);
     if (!order) fail("NOT_FOUND","No order for this supplier.");
     if (order.status === "ACKNOWLEDGED") return order;

@@ -43,7 +43,7 @@ export function setTestDb(value: Db) {
 export function db(): Db {
   if (!instance) {
     if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL missing");
-    instance = postgres(new Pool({ connectionString: process.env.DATABASE_URL, max: 5, connectionTimeoutMillis: 8000, ssl: /supabase\.(com|co)/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : undefined }));
+    instance = postgres(new Pool({ connectionString: process.env.DATABASE_URL, max: 5, min: 1, idleTimeoutMillis: 90000, connectionTimeoutMillis: 8000, ssl: /supabase\.(com|co)/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : undefined }));
   }
   return instance;
 }

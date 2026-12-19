@@ -216,11 +216,13 @@ it("05–06,13 keeps both versions, recommends only the latest and persists one 
   await error(await round.order(round.first.id), 409, "APPROVAL_BLOCKED");
   const pending = await (await round.order(revised.id)).json();
   expect(pending.status).toBe("PENDING");
+  expect((await (await dashboard(request(manager))).json()).pendingApprovals).toEqual([pending]);
   expect(await (await round.order(revised.id)).json()).toEqual(pending);
   const responses = await Promise.all([decision(pending.id), decision(pending.id)]);
   const [one, two] = await Promise.all(responses.map(async r => (await r.json()).order));
   expect(one).toMatchObject({ sandbox: true, revision: 2, bidVersionId: revised.id, totalPaise: 520_000_000, advancePaise: 156_000_000 });
   expect(two).toEqual(one);
+  expect((await (await dashboard(request(manager))).json()).recentOrders).toEqual([one]);
   expect(one.poNumber).toMatch(/^SANDBOX-PO-[A-F0-9]{8}$/);
   expect((await db().query("SELECT count(*)::int AS n FROM purchase_orders"))[0]).toEqual({ n: 1 });
   expect(await (await round.read()).json()).toMatchObject({ state: "ORDERED", order: one });
@@ -368,4 +370,53 @@ it("restricts membership, policy and invite acceptance, including last-admin rem
   expect(await accepted.json()).toMatchObject({orgId:org,role:input.role});
   await error(await accept(request(other,{token})),409,"INVITE_USED");
   await db().query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2",[org,users.other]);
+});
+
+it("uses one SQL statement per polling read including authorization, independent of supplier count", async () => {
+  const round = await three();
+  const query = vi.spyOn(store.db, "query");
+  const tx = vi.spyOn(store.db, "tx");
+  try {
+    const read = async (fetch: () => Promise<Response>) => {
+      query.mockClear();
+      tx.mockClear();
+      const response = await fetch();
+      expect(response.status).toBe(200);
+      expect.soft(tx).not.toHaveBeenCalled();
+      expect.soft(query).toHaveBeenCalledTimes(1);
+      return response.json();
+    };
+    await read(() => me(request(manager)));
+    await read(() => notices(request(manager)));
+    await read(() => own(request(round.a)));
+    expect((await read(round.read)).results).toBeUndefined();
+    round.close();
+    expect((await read(round.read)).results).toHaveLength(3);
+    const summary = await read(() => dashboard(request(manager)));
+    expect(summary.recentRfqs).toEqual(await (await list(request(manager))).json());
+  } finally {
+    query.mockRestore();
+    tx.mockRestore();
+  }
+});
+
+it("counts all unread notices beyond the page and denies a stale active organization", async () => {
+  await db().query(`INSERT INTO notifications(org_id,user_id,kind,title,body)
+    SELECT $1,$2,'RFQ_OPENED','Laptops','Open' FROM generate_series(1,101)`,[org,users.manager]);
+  const page = await (await notices(request(manager,undefined,"?unread=1"))).json();
+  expect(page.unreadCount).toBe(101);
+  expect(page.items).toHaveLength(100);
+  await markRead(request(manager,{}));
+  expect(await (await notices(request(manager,undefined,"?unread=1"))).json()).toEqual({items:[],unreadCount:0});
+  const stale = manager+"; tb_org="+orbit;
+  await error(await notices(request(stale)),409,"NO_ACTIVE_ORG");
+  await error(await dashboard(request(stale)),409,"NO_ACTIVE_ORG");
+  await error(await view(request(stale),(await draft()).context),409,"NO_ACTIVE_ORG");
+});
+
+it("syncs changed profile fields on the next identity read", async () => {
+  await db().query("UPDATE profiles SET email='old@example.org',full_name='Previous' WHERE id=$1",[users.manager]);
+  expect((await me(request(manager))).status).toBe(200);
+  expect(await db().query("SELECT email,full_name FROM profiles WHERE id=$1",[users.manager]))
+    .toEqual([{email:"manager@example.org",full_name:null}]);
 });

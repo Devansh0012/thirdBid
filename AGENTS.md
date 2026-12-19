@@ -13,7 +13,7 @@ Read [PLAN.md](PLAN.md) for tasks, [PRD.md](docs/product/PRD.md) for scope and [
 Run from the repository root. The following checks were verified on the documentation pack with Python 3.
 
 - Check the instruction length and linked files on disk with the command below.
-- App commands verified 19 Dec 2026 on Node 22 with npm: `npm install`, `npm test` (Vitest), `npm run typecheck`, `npm run build`, `npm start` (port 3000) and `npm run dev`. The SQLite file is created at `data/thirdbid.db` on first request. No lint or migration wrapper exists. Keep TypeScript on 5.x: TypeScript 7 breaks loading `next.config.ts`.
+- App commands verified 19 Dec 2026 on Node 22 with npm: `npm install`, `npm test` (Vitest), `npm run typecheck`, `npm run build`, `npm start` (port 3000) and `npm run dev`. Phase 2 (Supabase): `npm run db:migrate` and `ALLOW_DEV_SEED=1 npm run db:seed` were verified against the live project. Both read `.env.local`; see `.env.example`. `npm test` runs on PGlite with no credentials. `TEST_REAL_PG=1 npm test -- tests/server/postgres.test.ts` runs the two-connection PO race on embedded Postgres. No lint wrapper exists. Keep TypeScript on 5.x: TypeScript 7 breaks loading `next.config.ts`.
 
 ```sh
 python3 -c "from pathlib import Path as P; import re; assert len(P('AGENTS.md').read_text().splitlines()) < 150; assert all((p.parent / t).is_file() for p in [*P('.').glob('*.md'), *P('docs').rglob('*.md')] for t in re.findall(r'\]\(([^):#]+\.md)\)', p.read_text()))"
