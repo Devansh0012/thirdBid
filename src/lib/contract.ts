@@ -68,7 +68,7 @@ export type ParseResponse = {
   missing: (keyof Policy)[];
   questions: string[]; // clarification prompts for the buyer, e.g. "What screen size do you need?"
   method: "rules" | "model";
-};
+} & ParseExtras;
 
 // ---------- Supplier bid ----------
 export const BidSubmissionSchema = z.object({
@@ -329,3 +329,82 @@ export type ErrorCodeV2 = keyof typeof ERROR_STATUS_V2;
 export const IdentifySchema = z.object({ domain: z.string().max(200).optional(), name: z.string().max(120).optional() })
   .refine((v) => !!(v.domain?.trim() || v.name?.trim()), "Provide a domain or name");
 export type IdentifyResponse = { match: { candidate: Candidate; confidence: number } | null }; // null = not found / provider off → add manually
+
+// =====================================================================
+// Contract v3 — AI + data integrations (owner nora). Additive only.
+// AI output is always advisory. Eligibility, money and winner selection stay in code.
+// =====================================================================
+
+export type DataStatus = "LIVE" | "CACHED" | "DEMO";
+export type AiMeta = { model: string; generatedAt: string } | null; // null = deterministic fallback text (no model)
+
+/** ParseResponse is extended (all optional for backward compatibility). */
+export type ParseExtras = {
+  category?: string;                                     // e.g. "IT hardware", "Office furniture", "Industrial packaging"
+  specifications?: { name: string; value: string; evidence: string }[];
+  commercialTerms?: { term: string; evidence: string }[];
+  missingReasons?: Partial<Record<keyof Policy, string>>; // why a field is needed
+  ai?: AiMeta;
+};
+
+export type CompanyContact = { name: string; title: string | null; profileUrl: string | null; location: string | null };
+export type CandidateV3 = Candidate & {
+  website?: string | null;
+  description?: string | null;
+  location?: string | null;          // "City, State, Country"
+  industry?: string | null;
+  specialities?: string[];
+  employeeRange?: string | null;
+  companyEmail?: string | null;      // only if returned by Crustdata
+  companyPhone?: string | null;      // only if returned by Crustdata
+  linkedinUrl?: string | null;
+  relevance?: "high" | "medium" | "low" | null;  // AI, presentation only
+  evidence?: { claim: string; field: string; quote: string }[]; // each quote verified verbatim against the company record
+};
+
+/** GET /api/rfqs/:id/candidates[?refresh=1] (rfq.write). Persisted per request. */
+export type CandidatesResponseV3 = {
+  status: DataStatus;
+  label: string;
+  fetchedAt: string;
+  searchId: string | null;
+  query: { searchQuery: string; keywords: string[]; industries: string[]; location: string; generatedBy: "model" | "rules" };
+  candidates: CandidateV3[];
+  ai: AiMeta;
+  errors: string[];   // sanitized provider errors (no secrets)
+};
+
+/** POST /api/rfqs/:id/candidates/enrich { crustdataId } → enrichment + contacts. On demand; costs provider credits. */
+export const EnrichSchema = z.object({ crustdataId: z.string().regex(/^\d{1,18}$/), includeContacts: z.boolean().default(true) });
+export type EnrichResponse = { status: DataStatus; fetchedAt: string; company: CandidateV3 | null; contacts: CompanyContact[]; contactNote: string };
+
+/** RFQ document (POST generates and stores; GET returns latest). Facts tables are rendered from policy by code. */
+export type RfqDocument = {
+  title: string;
+  introduction: string;
+  scopeOfSupply: string[];
+  technicalRequirements: { name: string; value: string }[];
+  commercialTerms: { name: string; value: string }[];       // from frozen policy, rendered by code
+  evaluationMethod: string[];
+  submissionInstructions: string[];
+  notes: string[];
+  ai: AiMeta;
+};
+
+/** GET /api/rfqs/:id/insights (rfq.read, closed only). Every figure in text is validated against computed facts. */
+export type RfqInsights = {
+  comparisonSummary: string;
+  decisionSummary: string;
+  pointsToReview: string[];
+  facts: { supplier: string; totalPaise: number | null; advancePercent: number | null; eligibility: Eligibility | "NO_BID"; failedRules: RuleCode[]; revisions: number }[];
+  ai: AiMeta;
+};
+
+/** GET /api/supplier/assist (supplier session). Counteroffer values are computed by code; supplier must apply and submit. */
+export type SupplierAssist = {
+  revision: number | null;
+  overall: string;
+  explanations: { rule: RuleCode; explanation: string }[];
+  counteroffer: { changes: { field: keyof BidFields; from: string | number | boolean | null; to: string | number | boolean; reason: string }[]; resultingTotalPaise: number | null; resultingAdvancePaise: number | null } | null;
+  ai: AiMeta;
+};

@@ -89,7 +89,7 @@ export default function NewRequest() {
   }
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => { setForm((f) => ({ ...f, [k]: v })); setConfirmed(false); };
-  const hint = (k: keyof Policy) => parsed?.evidence[k] ? <>From your text: “<i>{parsed.evidence[k]}</i>”</> : missing.has(k) ? <span className="font-medium text-amber-700">Not found in your text. Please fill this in.</span> : undefined;
+  const hint = (k: keyof Policy) => parsed?.evidence[k] ? <>From your text: “<i>{parsed.evidence[k]}</i>”</> : missing.has(k) ? <span className="font-medium text-amber-700">Not found in your text. {parsed?.missingReasons?.[k] ?? "Please fill this in."}</span> : undefined;
   const ring = (k: keyof Policy) => cx(inputCls, missing.has(k) && "border-amber-400 bg-amber-50");
 
   return (
@@ -106,7 +106,7 @@ export default function NewRequest() {
           <p className="mt-3 text-xs text-slate-500">Your text is treated as data. Nothing in it can approve an order or change a rule without you.</p>
         </Card>
 
-        <Card title="2 · Confirm rules" className="lg:col-span-3" action={parsed && <span className="text-xs text-slate-500">{parsed.method === "model" ? "Extracted by AI, evidence-checked" : "Extracted by rules"} · {parsed.missing.length} missing{defaults ? " · org defaults applied to gaps" : ""}</span>}>
+        <Card title="2 · Confirm rules" className="lg:col-span-3" action={parsed && <span className="text-xs text-slate-500">{parsed.method === "model" ? `Extracted by AI (${parsed.ai?.model ?? "model"}), evidence-checked` : "Extracted by rules (AI unavailable)"} · {parsed.missing.length} missing{defaults ? " · org defaults applied to gaps" : ""}</span>}>
           {!parsed && <p className="text-sm text-slate-500">Extract fields from your description to review them here.</p>}
           {parsed && (
             <div className="space-y-4">
@@ -114,6 +114,13 @@ export default function NewRequest() {
                 <div className={cx("rounded-xl border p-3 text-sm", parsed.missing.includes("itemDescription") ? "border-amber-200 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-700")}>
                   <p className="font-semibold">{parsed.missing.includes("itemDescription") ? "Please clarify before inviting suppliers" : "Worth checking (optional)"}</p>
                   <ul className="mt-1 list-inside list-disc">{parsed.questions.map((q) => <li key={q}>{q}</li>)}</ul>
+                </div>
+              )}
+              {(parsed.category || !!parsed.specifications?.length || !!parsed.commercialTerms?.length) && (
+                <div className="rounded-xl border border-violet-200 bg-violet-50/60 p-3 text-sm">
+                  {parsed.category && <p><span className="font-semibold">Category:</span> {parsed.category}</p>}
+                  {!!parsed.specifications?.length && <p className="mt-1"><span className="font-semibold">Specifications:</span> {parsed.specifications.map((x) => `${x.name}: ${x.value}`).join(" · ")}</p>}
+                  {!!parsed.commercialTerms?.length && <p className="mt-1"><span className="font-semibold">Other terms noted:</span> {parsed.commercialTerms.map((x) => x.term).join(" · ")} <span className="text-xs text-slate-500">(included in the RFQ document; not auto-checked)</span></p>}
                 </div>
               )}
               <Field label="Title"><input className={inputCls} value={form.title} onChange={(e) => set("title", e.target.value)} placeholder="e.g. 50 laptops for engineering" /></Field>

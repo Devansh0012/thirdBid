@@ -35,3 +35,15 @@ describe("parseRequest", () => {
     expect(Object.keys(r)).not.toContain("approve");
   });
 });
+
+describe("rules fallback: per-unit budgets and relative dates", () => {
+  it("multiplies per-unit prices by quantity and resolves 'within 3 weeks'", () => {
+    const r = parseRequest("We need 120 chairs for Pune within 3 weeks. Budget ₹9,500 per chair including GST.");
+    expect(r.fields.maxTotalPaise).toBe(120 * 9500 * 100);
+    expect(r.fields.deliverByDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(r.evidence.maxTotalPaise).toMatch(/per chair/);
+  });
+  it("keeps whole-order budgets as totals", () => {
+    expect(parseRequest("Need 50 laptops. Maximum ₹60 lakh including taxes.").fields.maxTotalPaise).toBe(600_000_000);
+  });
+});

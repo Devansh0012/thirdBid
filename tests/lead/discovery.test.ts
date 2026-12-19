@@ -1,56 +1,118 @@
-import { describe, expect, it, vi } from "vitest";
-import { discoverCandidates, identifyCompany, narrowCrustdata } from "@/server/discovery";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { setTestDb } from "@/server/db";
+import { setAiParserForTests } from "@/server/ai/client";
+import { crustdataCall, narrowCompany, setCrustdataFetchForTests } from "@/server/crustdata";
+import { discoverForRequest, verifyEvidence } from "@/server/discovery";
+import { database } from "../server/pglite";
 
-const policy = { itemDescription: "15-inch MacBook Air M5, 24 GB RAM, 512 GB SSD", deliveryCity: "Bengaluru" };
-const asFetch = (f: unknown) => f as typeof fetch;
-const json = (body: unknown, status = 200) => vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status }));
+const ORG = "11111111-1111-4111-8111-111111111111", USER = "22222222-2222-4222-8222-222222222222", REQ = "33333333-3333-4333-8333-333333333333";
+const policy = { itemDescription: "ergonomic office chairs, Back: mesh", deliveryCity: "Pune", quantity: 200, deliverByDate: "2027-01-09", maxTotalPaise: 190_000_000, maxAdvancePercent: 20, requireWarranty: true, requireGstInvoice: true, minEligibleSuppliers: 3 };
+const company = (id: number, name: string, desc: string, city = "Pune") => ({ crustdata_company_id: id, basic_info: { name, primary_domain: `${name.toLowerCase().replace(/\W+/g, "")}.in`, website: `https://${name.toLowerCase().replace(/\W+/g, "")}.in`, description: desc, professional_network_url: "https://www.linkedin.com/company/x" }, locations: { city, state: "Maharashtra", country: "India" }, taxonomy: { professional_network_industry: "Furniture and Home Furnishings Manufacturing", professional_network_specialities: ["Office chairs", "Workstations"] } });
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers });
 
-describe("discoverCandidates", () => {
-  it("falls back to labeled fictional suppliers with no key", async () => {
-    const r = await discoverCandidates(policy, { apiKey: "" });
-    expect(r.provider).toBe("fictional");
-    expect(r.label).toMatch(/Fictional/);
-    expect(r.candidates.every((c) => c.source === "fictional" && c.domain?.endsWith(".example"))).toBe(true);
+beforeAll(async () => {
+  const { db } = await database();
+  setTestDb(db);
+  await db.query("INSERT INTO auth.users(id) VALUES ($1)", [USER]);
+  await db.query("INSERT INTO profiles(id,email,full_name) VALUES ($1,'m@x.example','M')", [USER]);
+  await db.query("INSERT INTO organizations(id,name,slug) VALUES ($1,'Org','org')", [ORG]);
+  await db.query(`INSERT INTO procurement_requests(id,org_id,created_by,title,state,policy_snapshot) VALUES ($1,$2,$3,'Chairs','DRAFT',$4::jsonb)`, [REQ, ORG, USER, JSON.stringify(policy)]);
+});
+afterEach(() => { setCrustdataFetchForTests(undefined); setAiParserForTests(undefined); vi.unstubAllEnvs(); });
+
+describe("crustdata client", () => {
+  it("sends documented headers, caches, and serves CACHED without a second call", async () => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "secret-test-key");
+    const f = vi.fn().mockImplementation(async () => json({ companies: [] }));
+    setCrustdataFetchForTests(f as unknown as typeof fetch);
+    const a = await crustdataCall("/company/search", { q: 1 }, { ttlMs: 60_000 });
+    const b = await crustdataCall("/company/search", { q: 1 }, { ttlMs: 60_000 });
+    expect(a.ok && a.status).toBe("LIVE");
+    expect(b.ok && b.status).toBe("CACHED");
+    expect(f).toHaveBeenCalledTimes(1);
+    expect(f.mock.calls[0]![1].headers).toMatchObject({ Authorization: "Bearer secret-test-key", "x-api-version": "2025-11-01" });
   });
 
-  it("case 15: provider failure yields labeled fallback", async () => {
-    const r = await discoverCandidates(policy, { apiKey: "k", fetchImpl: asFetch(vi.fn().mockRejectedValue(new Error("down"))) });
-    expect(r.provider).toBe("fictional");
-    expect(r.label).toMatch(/unavailable/);
-    const r2 = await discoverCandidates(policy, { apiKey: "k", fetchImpl: asFetch(json({ error: "x" }, 429)) });
-    expect(r2.label).toMatch(/429/);
+  it("retries once on 429/5xx, then returns a sanitized error without the key", async () => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "secret-test-key");
+    const f = vi.fn().mockImplementation(async () => json({ error: { type: "rate_limit_error", message: "slow down secret-test-key" } }, 429, { "retry-after": "0" }));
+    setCrustdataFetchForTests(f as unknown as typeof fetch);
+    const r = await crustdataCall("/company/search", { q: 2 }, { ttlMs: 60_000 });
+    expect(f).toHaveBeenCalledTimes(2);
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error).toBe("/company/search 429 rate_limit_error");
+    expect(JSON.stringify(r)).not.toContain("secret-test-key");
+    const g = vi.fn().mockImplementation(async () => json({ error: { type: "authentication_error" } }, 401));
+    setCrustdataFetchForTests(g as unknown as typeof fetch);
+    await crustdataCall("/company/search", { q: 3 }, { ttlMs: 60_000 });
+    expect(g).toHaveBeenCalledTimes(1); // 4xx is not retried
   });
 
-  it("calls Company Search per docs and maps the documented response", async () => {
-    const payload = { companies: [
-      { crustdata_company_id: 633593, basic_info: { name: "Example Systems", primary_domain: "example.in" }, locations: { headquarters: "Bangalore, Karnataka, India" }, taxonomy: { professional_network_industry: "IT Services and IT Consulting" } },
-      { crustdata_company_id: 633593, basic_info: { name: "Example Systems", primary_domain: "example.in" } },
-      { basic_info: {} },
-    ], next_cursor: null, total_count: null };
-    const f = json(payload);
-    const r = await discoverCandidates(policy, { apiKey: "secret", fetchImpl: asFetch(f) });
-    const [url, init] = f.mock.calls[0]!;
-    expect(url).toBe("https://api.crustdata.com/company/search");
-    expect(init.headers).toMatchObject({ Authorization: "Bearer secret", "x-api-version": "2025-11-01" });
-    const body = JSON.parse(init.body);
-    expect(body.search.query).toMatch(/MacBook/);
-    expect(body.filters).toEqual({ field: "locations.country", type: "in", value: ["India"] });
-    expect(r.provider).toBe("crustdata");
-    expect(r.candidates).toEqual([{ name: "Example Systems", domain: "example.in", crustdataId: "633593", source: "crustdata", reasons: ["Crustdata Company Search match", "HQ in Bengaluru", "Industry: IT Services and IT Consulting"] }]);
-    expect(narrowCrustdata("garbage", policy)).toEqual([]);
+  it("de-duplicates identical in-flight requests", async () => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "k");
+    const f = vi.fn().mockImplementation(async () => { await new Promise((r) => setTimeout(r, 20)); return json({ ok: 1 }); });
+    setCrustdataFetchForTests(f as unknown as typeof fetch);
+    await Promise.all([crustdataCall("/company/identify", { d: 9 }, { ttlMs: 0 }), crustdataCall("/company/identify", { d: 9 }, { ttlMs: 0 })]);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it("narrows documented company shapes and rejects junk", () => {
+    expect(narrowCompany(company(7, "Acme Seating", "We make office chairs"))).toMatchObject({ crustdataId: "7", name: "Acme Seating", domain: "acmeseating.in", city: "Pune", specialities: ["Office chairs", "Workstations"] });
+    expect(narrowCompany({ basic_info: { name: "No id" } })).toBeNull();
+    expect(narrowCompany("x")).toBeNull();
   });
 });
 
-describe("identifyCompany", () => {
-  it("resolves a domain with Company Identify", async () => {
-    const f = json([{ matched_on: "serverobotics.com", match_type: "domain", matches: [{ confidence_score: 1, company_data: { crustdata_company_id: 628895, basic_info: { name: "Serve Robotics", primary_domain: "serverobotics.com", industries: ["Technology"] } } }] }]);
-    const r = await identifyCompany({ domain: "https://www.serverobotics.com/" }, policy, { apiKey: "k", fetchImpl: asFetch(f) });
-    expect(JSON.parse(f.mock.calls[0]![1].body)).toEqual({ domains: ["serverobotics.com"] });
-    expect(r).toEqual({ confidence: 1, candidate: { name: "Serve Robotics", domain: "serverobotics.com", crustdataId: "628895", source: "crustdata", reasons: ["Crustdata Identify match on domain", "Industry: Technology"] } });
+describe("evidence verification", () => {
+  const c = narrowCompany(company(1, "Acme Seating", "Manufacturer of ergonomic office chairs and workstations since 1998."))!;
+  it("keeps verbatim quotes and drops invented or unsupported claims", () => {
+    const kept = verifyEvidence(c, [
+      { claim: "Makes ergonomic chairs", field: "description", quote: "ergonomic office chairs" },
+      { claim: "Authorized Herman Miller reseller", field: "description", quote: "Manufacturer of ergonomic office chairs" },
+      { claim: "Has 500 chairs in stock", field: "description", quote: "500 chairs in stock" },
+      { claim: "Pune based", field: "location", quote: "Pune" },
+    ]);
+    expect(kept.map((k) => k.claim)).toEqual(["Makes ergonomic chairs", "Pune based"]);
   });
-  it("returns null when unmatched, unconfigured or failing", async () => {
-    expect(await identifyCompany({ domain: "x.com" }, policy, { apiKey: "k", fetchImpl: asFetch(json([{ matched_on: "x.com", matches: [] }])) })).toBeNull();
-    expect(await identifyCompany({ domain: "x.com" }, policy, { apiKey: "" })).toBeNull();
-    expect(await identifyCompany({ name: "Acme" }, policy, { apiKey: "k", fetchImpl: asFetch(json({}, 402)) })).toBeNull();
+});
+
+describe("discoverForRequest", () => {
+  it("LIVE search → AI query + verified relevance → persisted; next call returns the saved run as CACHED", async () => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "k");
+    const f = vi.fn().mockImplementation(async (url: string) => url.endsWith("/autocomplete")
+      ? json({ suggestions: [{ value: "Furniture and Home Furnishings Manufacturing" }] })
+      : json({ companies: [company(1, "Acme Seating", "Manufacturer of ergonomic office chairs."), company(2, "Far Away Traders", "General trading", "Delhi"), company(1, "Acme Seating", "dup")] }));
+    setCrustdataFetchForTests(f as unknown as typeof fetch);
+    setAiParserForTests(async ({ format }) => {
+      const name = (format as { name: string }).name;
+      if (name === "discovery_query") return { output_parsed: { searchQuery: "office chair manufacturer", keywords: ["chairs"], industries: ["Furniture"] } };
+      return { output_parsed: { companies: [
+        { crustdataId: "1", relevance: "high", evidence: [{ claim: "Makes ergonomic chairs", field: "description", quote: "ergonomic office chairs" }, { claim: "Authorized dealer", field: "description", quote: "authorized dealer" }] },
+        { crustdataId: "2", relevance: "low", evidence: [] },
+      ] } };
+    });
+    const r = await discoverForRequest({ orgId: ORG, requestId: REQ, userId: USER, req: policy, refresh: true });
+    expect(r.status).toBe("LIVE");
+    expect(r.query).toMatchObject({ searchQuery: "office chair manufacturer", industries: ["Furniture and Home Furnishings Manufacturing"], generatedBy: "model" });
+    expect(r.candidates.map((c) => c.name)).toEqual(["Acme Seating", "Far Away Traders"]); // de-duplicated, ranked
+    expect(r.candidates[0]!.evidence).toEqual([{ claim: "Makes ergonomic chairs", field: "description", quote: "ergonomic office chairs" }]);
+    expect(r.candidates[0]!.reasons).toContain("Located in Pune");
+    expect(r.searchId).toBeTruthy();
+    const search = JSON.parse(f.mock.calls.find((c) => String(c[0]).endsWith("/company/search"))![1].body);
+    expect(search.filters.conditions[1]).toEqual({ field: "basic_info.industries", type: "in", value: ["Furniture and Home Furnishings Manufacturing"] });
+    const again = await discoverForRequest({ orgId: ORG, requestId: REQ, userId: USER, req: policy });
+    expect(again.status).toBe("CACHED");
+    expect(again.candidates).toHaveLength(2);
+  });
+
+  it("falls back to clearly labelled DEMO data when the provider fails and nothing is cached", async () => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "k");
+    setCrustdataFetchForTests(vi.fn().mockRejectedValue(new Error("down")) as unknown as typeof fetch);
+    setAiParserForTests(null);
+    const r = await discoverForRequest({ orgId: ORG, requestId: REQ, userId: USER, req: { ...policy, itemDescription: "industrial safety helmets" }, refresh: true });
+    expect(r.status).toBe("DEMO");
+    expect(r.label).toMatch(/fictional/);
+    expect(r.errors[0]).toMatch(/network error|timeout/);
+    expect(r.query.generatedBy).toBe("rules");
   });
 });

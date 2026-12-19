@@ -27,6 +27,20 @@ Lead **nora** (Claude Code) · Backend **maze** (Codex) · Frontend **lava** (Cu
 Kept from v1 (now org-scoped and role-checked): `GET/POST /rfqs`, `GET /rfqs/:id` (returns `BuyerRfqViewV2`), `POST /rfqs/:id/open`, `GET /rfqs/:id/candidates`, `POST /requests/parse`, `POST /invites/redeem`, `GET /supplier/rfq` (`SupplierRfqViewV2`), `POST /supplier/bids`. Removed: `POST /buyer/session`, `POST /rfqs/:id/approve`.
 New: `GET /me`, `POST /me/active-org`, `POST /orgs`, `GET /orgs/members`, `POST /orgs/members/invites`, `POST /orgs/members/accept`, `PATCH /orgs/members/:userId`, `GET|PUT /orgs/policy`, `POST /rfqs/:id/recommend`, `GET /approvals`, `POST /approvals/:id/decision`, `GET /orders`, `POST /supplier/orders/acknowledge`, `GET /notifications`, `POST /notifications/read`, `GET /audit`, `GET /dashboard`.
 
+## Phase 3 — AI + data integrations (nora, 15:15–16:25 IST)
+
+| Capability | Implementation | Guardrail |
+| --- | --- | --- |
+| 1–3 Extraction, missing fields, clarification questions | `src/server/ai/extract.ts`: OpenAI SDK `responses.parse` + `zodTextFormat`, category-agnostic schema (specs, commercial terms, relative dates, ₹ units, per-unit budgets) | Verbatim evidence required. Paise and dates computed in code. Per-unit wording forces per-unit scope. Disagreement with the rules parser becomes a buyer question. Rules parser is the fallback. |
+| 4 Discovery query | `src/server/discovery.ts` `generateQuery` | Industries validated with Crustdata Autocomplete; rules query fallback |
+| 5 RFQ document | `src/server/ai/documents.ts` `generateRfqDocument`, `POST/GET /api/rfqs/:id/rfq-document` | Commercial terms rendered from the frozen policy. AI prose with any figure not in the policy → template. |
+| 6 Relevance explanations | `explainRelevance` + `verifyEvidence` | Each quote must appear verbatim in the named Crustdata field; claims of stock or authorization without matching text are dropped |
+| 7 + 10 Comparison and decision summaries | `generateInsights`, `GET /api/rfqs/:id/insights` (closed only), shown to buyer and finance | Facts and decision from the rules engine; every figure in the text validated; deterministic fallback |
+| 8 + 9 Violation explanations and counteroffers | `computeCounteroffer` (code) + `generateSupplierAssist`, `GET /api/supplier/assist` | Values computed in code, verified to make the bid eligible; the supplier applies and submits explicitly |
+| Crustdata | `src/server/crustdata.ts`: Company Search, Identify, Enrich, Autocomplete, Person Search (domain filter) | Cache (`provider_cache`), in-flight de-dupe, timeouts, one retry on 429/5xx, stale-cache fallback, sanitized errors. LIVE, CACHED and DEMO labels. Runs persisted in `supplier_searches`. AI outputs in `ai_artifacts`. Contact Enrich (emails) is enterprise-only and not called. |
+
+Live verification 15:50 IST (furniture request, not laptops): extraction 3.9 s; discovery returned 10 real Pune-area office-chair manufacturers, all with verified evidence (1.56 credits); Enrich LIVE with company email and phone (2 credits); Person Search via domain verified separately (0.26 credits for 2 profiles); RFQ document, supplier assist and insights all from `gpt-5.4-mini` and grounded; applying the suggested revision made supplier A eligible. Model note: `gpt-5-mini` returns 404 "deprecated", so the app falls back to `gpt-5.4-mini`.
+
 ## Live environment checks (14:35 IST)
 
 - Supabase DB reachable only via the session pooler `aws-1-ap-southeast-2.pooler.supabase.com:5432` (direct host is IPv6-only). `.env.local` updated; original line kept commented, backup `.env.local.bak`.

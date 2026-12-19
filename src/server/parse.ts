@@ -43,6 +43,15 @@ function parseDate(day: string, month: string, year?: string): string | undefine
   return t.toISOString().startsWith(iso) ? iso : undefined;
 }
 
+const PER_UNIT = /^\s*(?:\(?\s*)?(?:per|each|a|\/)\s*[a-z]*/i;
+/** True when the words right after an amount mark it as a per-unit price ("₹9,500 per chair", "Rs 450/each"). */
+export function isPerUnit(after: string): boolean {
+  return PER_UNIT.test(after) && /^\s*\(?\s*(per|each|\/|a\s+(unit|piece|pc|set|chair|item))/i.test(after);
+}
+function todayIST() {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+}
+
 export function parseRequest(text: string): ParseResponse {
   const fields: Partial<Policy> = {};
   const evidence: ParseResponse["evidence"] = {};
@@ -87,13 +96,27 @@ export function parseRequest(text: string): ParseResponse {
   const d2 = t.match(/\b(?:by|before|on or before)\s+([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})?/i);
   const iso = d1 ? parseDate(d1[1]!, d1[2]!, d1[3]) : d2 ? parseDate(d2[2]!, d2[1]!, d2[3]) : undefined;
   if (iso) { fields.deliverByDate = iso; evidence.deliverByDate = (d1 ?? d2)![0]; }
+  else {
+    const rel = t.match(/\b(?:within|in|in the next)\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(day|week|month)s?\b/i);
+    if (rel) {
+      const n = toInt(rel[1]!); const unit = rel[2]!.toLowerCase();
+      if (n && n > 0) {
+        const d = new Date(`${todayIST()}T00:00:00Z`);
+        if (unit === "month") d.setUTCMonth(d.getUTCMonth() + n); else d.setUTCDate(d.getUTCDate() + n * (unit === "week" ? 7 : 1));
+        fields.deliverByDate = d.toISOString().slice(0, 10); evidence.deliverByDate = rel[0];
+      }
+    }
+  }
 
   // Budget: "Maximum ₹60 lakh", "budget of Rs 60,00,000", "up to INR 6 crore"
   const budget = t.match(/\b(?:max(?:imum)?|budget(?: of)?|up to|cap(?: of)?|not more than|no more than|at most)\s*(?:of\s*)?(?:₹|rs\.?|inr)\s?([\d,]+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|k)?/i)
     ?? t.match(/(?:₹|rs\.?|inr)\s?([\d,]+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|k)?/i);
   if (budget) {
     const p = rupeesToPaise(budget[1]!, budget[2]);
-    if (p) { fields.maxTotalPaise = p; evidence.maxTotalPaise = budget[0]; }
+    const after = t.slice((budget.index ?? 0) + budget[0].length, (budget.index ?? 0) + budget[0].length + 25);
+    if (p && isPerUnit(after)) {
+      if (fields.quantity) { fields.maxTotalPaise = p * fields.quantity; evidence.maxTotalPaise = (budget[0] + after.match(PER_UNIT)![0]).trim(); }
+    } else if (p) { fields.maxTotalPaise = p; evidence.maxTotalPaise = budget[0]; }
   }
 
   // Advance: "no more than 30% advance", "30% advance", "advance up to 30%"

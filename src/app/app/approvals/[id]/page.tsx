@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useSession } from "@/components/app-shell";
 import { Button, Card, EligibilityBadge, ErrorBanner, FindingsList, Stat, cx, inputCls } from "@/components/ui";
 import { api, ApiRequestError, handleAuthError } from "@/lib/api-client";
-import type { Approval, BuyerRfqViewV2 } from "@/lib/contract";
+import { InsightsCard } from "@/components/ai";
+import type { Approval, BuyerRfqViewV2, RfqInsights } from "@/lib/contract";
 import { formatDate, formatINR, formatIST, formatLakh } from "@/lib/format";
 
 export default function ApprovalDetail() {
@@ -13,6 +14,7 @@ export default function ApprovalDetail() {
   const { me, can } = useSession();
   const [approval, setApproval] = useState<Approval | null>(null);
   const [rfq, setRfq] = useState<BuyerRfqViewV2 | null>(null);
+  const [insights, setInsights] = useState<RfqInsights | null>(null);
   const [comment, setComment] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"APPROVE" | "REJECT" | null>(null);
@@ -24,6 +26,7 @@ export default function ApprovalDetail() {
       setApproval(a);
       if (!a) { setError("Approval not found in this organization."); return; }
       setRfq(await api.getRfq(a.rfqId));
+      api.insights(a.rfqId).then(setInsights).catch(() => {});
     } catch (e) { if (!handleAuthError(e)) setError((e as Error).message); }
   }, [id]);
   useEffect(() => { load(); }, [load]);
@@ -70,6 +73,7 @@ export default function ApprovalDetail() {
                 {version && <div className="mt-4"><FindingsList findings={version.findings} compact /></div>}
                 {result && result.versions.length > 1 && <p className="mt-3 text-xs text-slate-500">This supplier revised its quote {result.versions.length - 1} time(s). <Link href={`/app/rfqs/${approval.rfqId}`} className="font-medium text-indigo-600 hover:underline">See full history</Link></p>}
               </Card>
+              {insights && <InsightsCard insights={insights} />}
               {others.length > 0 && (
                 <Card title="Other quotes in this round">
                   <ul className="divide-y divide-slate-100 text-sm">

@@ -1,9 +1,9 @@
 /** Typed browser client for the ThirdBid API (contract v2). */
 import type {
-  ApiError, Approval, BidReceipt, BidSubmission, BuyerRfqViewV2, CandidatesResponse, CreateRfqInput,
+  ApiError, Approval, BidReceipt, BidSubmission, BuyerRfqViewV2, CreateRfqInput,
   DashboardResponse, IdentifyResponse, Invitation, MeResponse, Membership, MemberInvite, Notification,
   OpenRfqInput, OrgMember, OrgPolicyDefaults, OrgRole, ParseResponse, PurchaseOrder, PurchaseOrderV2,
-  RfqSummary, SupplierRfqViewV2, AuditEntry,
+  RfqSummary, SupplierRfqViewV2, AuditEntry, CandidatesResponseV3, EnrichResponse, RfqDocument, RfqInsights, SupplierAssist,
 } from "@/lib/contract";
 
 export class ApiRequestError extends Error {
@@ -52,7 +52,12 @@ export const api = {
   parse: (text: string) => post<ParseResponse>("/requests/parse", { text }),
   createRfq: (input: CreateRfqInput) => post<{ id: string }>("/rfqs", input),
   getRfq: (id: string) => call<BuyerRfqViewV2>(`/rfqs/${id}`),
-  candidates: (id: string) => call<CandidatesResponse>(`/rfqs/${id}/candidates`),
+  candidates: (id: string, refresh = false) => call<CandidatesResponseV3>(`/rfqs/${id}/candidates${refresh ? "?refresh=1" : ""}`),
+  enrich: (id: string, crustdataId: string) => post<EnrichResponse>(`/rfqs/${id}/candidates/enrich`, { crustdataId, includeContacts: true }),
+  rfqDocument: (id: string) => call<{ document: RfqDocument | null }>(`/rfqs/${id}/rfq-document`),
+  generateRfqDocument: (id: string) => post<{ document: RfqDocument }>(`/rfqs/${id}/rfq-document`),
+  insights: (id: string) => call<RfqInsights>(`/rfqs/${id}/insights`),
+  supplierAssist: () => call<SupplierAssist>("/supplier/assist"),
   identify: (id: string, input: { domain?: string; name?: string }) => post<IdentifyResponse>(`/rfqs/${id}/candidates/identify`, input),
   openRfq: (id: string, input: OpenRfqInput) => post<{ closesAt: string; invitations: Invitation[] }>(`/rfqs/${id}/open`, input),
   recommend: (id: string, bidVersionId: string, note?: string) => post<Approval>(`/rfqs/${id}/recommend`, { bidVersionId, note }),

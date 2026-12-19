@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useSession } from "@/components/app-shell";
 import { Button, Card, Countdown, EligibilityBadge, ErrorBanner, Field, FindingsList, StateBadge, Stat, cx, inputCls } from "@/components/ui";
 import { api, handleAuthError } from "@/lib/api-client";
-import type { Approval, BidVersion, BuyerRfqViewV2 as BuyerRfqView, Candidate, CandidatesResponse, Invitation, Policy, PurchaseOrderV2, SupplierInput, SupplierResult } from "@/lib/contract";
+import { CandidateCard, DataStatusBadge, AiBadge, InsightsCard, RfqDocumentCard } from "@/components/ai";
+import type { Approval, BidVersion, BuyerRfqViewV2 as BuyerRfqView, Candidate, CandidatesResponseV3 as CandidatesResponse, RfqInsights, Invitation, Policy, PurchaseOrderV2, SupplierInput, SupplierResult } from "@/lib/contract";
 import { formatDate, formatINR, formatIST, formatLakh } from "@/lib/format";
 
 const invKey = (id: string) => `thirdbid:invites:${id}`;
@@ -72,6 +73,7 @@ export default function BuyerRfqPage() {
                 <PolicySummary p={view.policy} />
               </Card>
               {invites.length > 0 && view.state === "OPEN" && <InviteLinks invites={invites} />}
+              <RfqDocumentCard rfqId={view.id} canGenerate={canWrite} />
             </div>
           </div>
         </>
@@ -88,16 +90,19 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    api.candidates(view.id).then((c) => {
+  const [searching, setSearching] = useState(false);
+  const runSearch = useCallback((refresh: boolean) => {
+    setSearching(true);
+    api.candidates(view.id, refresh).then((c) => {
       setCands(c);
-      if (c.provider === "fictional") setSelected(c.candidates.slice(0, 3).map(({ reasons: _r, ...s }) => s));
-    }).catch((e: Error) => setError(`Discovery unavailable: ${e.message}. Add suppliers manually.`));
+      if (c.status === "DEMO") setSelected((cur) => cur.length ? cur : c.candidates.slice(0, 3).map(({ name, domain, source }) => ({ name, domain, source })));
+    }).catch((e: Error) => setError(`Discovery unavailable: ${e.message}. Add suppliers manually.`)).finally(() => setSearching(false));
   }, [view.id]);
+  useEffect(() => { runSearch(false); }, [runSearch]);
 
   const norm = (s: SupplierInput) => (s.domain || s.name).toLowerCase().replace(/^www\./, "").trim();
   const isSel = (c: Candidate) => selected.some((s) => norm(s) === norm(c));
-  const toggle = (c: Candidate) => setSelected((cur) => isSel(c) ? cur.filter((s) => norm(s) !== norm(c)) : [...cur, (({ reasons: _r, ...s }) => s)(c)]);
+  const toggle = (c: Candidate) => setSelected((cur) => isSel(c) ? cur.filter((s) => norm(s) !== norm(c)) : [...cur, { name: c.name, domain: c.domain, crustdataId: c.crustdataId, source: c.source }]);
   const dupKeys = selected.map(norm).filter((k, i, a) => a.indexOf(k) !== i);
 
   const [identifying, setIdentifying] = useState(false);
@@ -128,21 +133,18 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
 
   return (
     <>
-      <Card title="3 · Choose suppliers to invite" action={cands && <span className={cx("rounded-full px-2 py-0.5 text-xs font-medium", cands.provider === "crustdata" ? "bg-sky-100 text-sky-800" : "bg-amber-100 text-amber-800")}>{cands.provider === "crustdata" ? "Live · Crustdata" : "Fictional"}</span>}>
-        {cands && <p className="mb-3 text-xs text-slate-500">{cands.label}</p>}
-        {!cands && !error && <p className="text-sm text-slate-500">Finding candidates…</p>}
+      <Card title="3 · Choose suppliers to invite" action={cands && <span className="flex items-center gap-2"><DataStatusBadge status={cands.status} /><Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => runSearch(true)} disabled={searching}>{searching ? "Searching…" : "↻ Refresh"}</Button></span>}>
+        {cands && (
+          <div className="mb-3 space-y-1 text-xs text-slate-500">
+            <p>{cands.label}</p>
+            <p>Search: “{cands.query.searchQuery}”{cands.query.industries.length ? ` · industries: ${cands.query.industries.join(", ")}` : ""} · {cands.query.generatedBy === "model" ? "query written by AI" : "rule-based query"} {cands.ai && <AiBadge ai={cands.ai} />}</p>
+            {cands.errors.length > 0 && <p className="text-amber-700">Provider: {cands.errors.join("; ")}</p>}
+            {cands.status !== "DEMO" && <p>Real companies from a directory. ThirdBid never contacts them, and selected suppliers receive only a private link that you send yourself.</p>}
+          </div>
+        )}
+        {(!cands || searching) && !error && <p className="text-sm text-slate-500">{cands ? "Refreshing…" : "Finding candidates…"}</p>}
         <ul className="space-y-2">
-          {cands?.candidates.map((c) => (
-            <li key={norm(c)}>
-              <label className={cx("flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition", isSel(c) ? "border-indigo-300 bg-indigo-50" : "border-slate-200 hover:bg-slate-50")}>
-                <input type="checkbox" className="mt-1 h-4 w-4 accent-indigo-600" checked={isSel(c)} onChange={() => toggle(c)} />
-                <div className="min-w-0">
-                  <p className="font-medium">{c.name}</p>
-                  <p className="text-xs text-slate-500">{c.domain ?? "no domain"} · {c.reasons.join(" · ")}</p>
-                </div>
-              </label>
-            </li>
-          ))}
+          {cands?.candidates.map((c) => <li key={norm(c)}><CandidateCard c={c} rfqId={view.id} selected={isSel(c)} onToggle={() => toggle(c)} /></li>)}
         </ul>
         <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
           <input className={inputCls} placeholder="Add a supplier you know" value={manual.name} onChange={(e) => setManual({ ...manual, name: e.target.value })} />
@@ -280,6 +282,9 @@ function ResultsPanel({ view, onChange }: { view: BuyerRfqView; onChange: () => 
   const d = view.decision;
   const winner = d?.status === "RECOMMENDED" ? results.find((r) => r.latest?.id === d.bidVersionId) : undefined;
   const canRecommend = can("rfq.recommend") && d?.status === "RECOMMENDED" && !order && (!approval || approval.status === "REJECTED");
+  const [insights, setInsights] = useState<RfqInsights | null>(null);
+  const factsKey = JSON.stringify(results.map((x) => x.latest?.id)) + d?.status;
+  useEffect(() => { api.insights(view.id).then(setInsights).catch(() => setInsights(null)); }, [view.id, factsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function recommend() {
     if (d?.status !== "RECOMMENDED") return;
@@ -316,6 +321,7 @@ function ResultsPanel({ view, onChange }: { view: BuyerRfqView; onChange: () => 
           <div className="mt-3"><ErrorBanner error={error} /></div>
         </Card>
       )}
+      {insights ? <InsightsCard insights={insights} /> : <Card><div className="h-16 animate-pulse rounded-xl bg-slate-100" aria-label="Loading round summary" /></Card>}
       {approval && <ApprovalCard a={approval} />}
       {order && <OrderCard order={order} />}
       <Card title="Comparison (latest revision counts)">

@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button, Card, Countdown, EligibilityBadge, ErrorBanner, Field, FindingsList, Shell, Stat, cx, inputCls, useServerClock } from "@/components/ui";
 import { api, ApiRequestError } from "@/lib/api-client";
-import type { BidReceipt, BidVersion, SupplierRfqViewV2 as SupplierRfqView } from "@/lib/contract";
+import { AssistCard } from "@/components/ai";
+import type { BidReceipt, BidVersion, SupplierAssist, SupplierRfqViewV2 as SupplierRfqView } from "@/lib/contract";
 import { formatDate, formatINR, formatIST, formatLakh, rupeesInputToPaise } from "@/lib/format";
 
 type Tri = "yes" | "no" | "";
@@ -45,6 +46,7 @@ export default function SupplierPage() {
   const [busy, setBusy] = useState(false);
   const [receipt, setReceipt] = useState<BidReceipt | null>(null);
   const [acking, setAcking] = useState(false);
+  const [assist, setAssist] = useState<SupplierAssist | null>(null);
   const [baseRev, setBaseRev] = useState(0); // revision the form was started from; server rejects if stale
   const [, setSessionKey] = useState<string | null>(null);
 
@@ -67,6 +69,8 @@ export default function SupplierPage() {
   const now = useServerClock(view?.rfq.serverNow);
   const closed = !view || view.rfq.state !== "OPEN" || now >= new Date(view.rfq.closesAt).getTime();
   const latest = view?.versions.at(-1) ?? null;
+  const latestId = latest?.id;
+  useEffect(() => { if (latestId) api.supplierAssist().then(setAssist).catch(() => setAssist(null)); else setAssist(null); }, [latestId]);
   const p = view?.rfq.policy;
   const unitPaise = rupeesInputToPaise(form.unitPrice);
   const totalPaise = unitPaise && p ? unitPaise * p.quantity : null;
@@ -98,6 +102,19 @@ export default function SupplierPage() {
   if (!view || !p) return <Shell role="supplier"><p className="text-sm text-slate-500">Loading…</p></Shell>;
 
   const shown = receipt && latest && receipt.id === latest.id ? receipt : latest;
+  function applyCounteroffer(co: NonNullable<SupplierAssist["counteroffer"]>) {
+    if (!shown) return;
+    const next = { ...fromVersion(shown) };
+    for (const c of co.changes) {
+      if (c.field === "unitPricePaise" && typeof c.to === "number") next.unitPrice = String(c.to / 100);
+      if (c.field === "arrivalDate" && typeof c.to === "string") next.arrivalDate = c.to;
+      if (c.field === "advancePercent" && typeof c.to === "number") next.advancePercent = String(c.to);
+      if (c.field === "matchesSpecAndQuantity") next.spec = "yes";
+      if (c.field === "manufacturerWarranty") next.warranty = "yes";
+      if (c.field === "gstInvoice") next.gst = "yes";
+    }
+    setForm(next); setBaseRev(shown.revision); setEditing(true); setError(null);
+  }
   const fails = shown?.findings.filter((f) => f.status !== "PASS") ?? [];
   const advFail = shown?.findings.find((f) => f.rule === "ADVANCE" && f.status === "FAIL");
 
@@ -176,6 +193,7 @@ export default function SupplierPage() {
             </Card>
           )}
 
+          {assist && !editing && shown && assist.revision === shown.revision && <AssistCard assist={assist} closed={closed} onApply={applyCounteroffer} />}
           {editing && !closed && (
             <Card title={latest ? `Revise your offer (creates revision ${baseRev + 1})` : "Submit your quotation"}
               action={!latest && <select aria-label="Fill example offer" className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs" value="" onChange={(e) => e.target.value && setForm(EXAMPLES[e.target.value]!)}>
