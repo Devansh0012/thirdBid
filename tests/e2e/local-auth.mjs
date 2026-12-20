@@ -12,6 +12,7 @@ export function startLocalAuth({ port = 54321, pool, onLog = () => {} } = {}) {
   const users = new Map(); // id -> user
   const refresh = new Map(); // token -> { userId, revoked }
   const recovery = []; // local recovery links, exposed at /__local/recovery for QA
+  const codes = new Map(); // PKCE auth codes for recovery links
 
   const hash = password => { const salt = randomBytes(16); return salt.toString("hex") + ":" + scryptSync(password, salt, 32).toString("hex"); };
   const verify = (password, stored) => { const [salt, key] = stored.split(":"); return timingSafeEqual(scryptSync(password, Buffer.from(salt, "hex"), 32), Buffer.from(key, "hex")); };
@@ -87,6 +88,13 @@ export function startLocalAuth({ port = 54321, pool, onLog = () => {} } = {}) {
           entry.revoked = true;
           return send(200, session(users.get(entry.userId)));
         }
+        if (grant === "pkce") {
+          const entry = codes.get(data.auth_code);
+          const challenge = data.code_verifier && createHash("sha256").update(String(data.code_verifier)).digest("base64url");
+          if (!entry || entry.used || entry.expires < Date.now() || (entry.challenge && entry.challenge !== challenge)) return send(400, { code: 400, error_code: "flow_state_not_found", msg: "invalid flow state, no valid flow state found" });
+          entry.used = true;
+          return send(200, session(users.get(entry.userId)));
+        }
         return send(400, { msg: "unsupported grant" });
       }
       if (path === "/user") {
@@ -106,7 +114,12 @@ export function startLocalAuth({ port = 54321, pool, onLog = () => {} } = {}) {
       }
       if (path === "/recover" && req.method === "POST") {
         const user = [...users.values()].find(u => u.email === String(data.email ?? "").trim().toLowerCase());
-        if (user) recovery.push({ email: user.email, at: new Date().toISOString(), note: "Local stand-in: no email sent." });
+        if (user) {
+          const code = randomUUID();
+          codes.set(code, { userId: user.id, challenge: data.code_challenge, used: false, expires: Date.now() + 3600_000 });
+          const redirect = url.searchParams.get("redirect_to") ?? "http://localhost:3000/auth/callback";
+          recovery.push({ email: user.email, at: new Date().toISOString(), link: redirect + (redirect.includes("?") ? "&" : "?") + "code=" + code, note: "Local stand-in: no email sent." });
+        }
         return send(200, {});
       }
       if (path === "/__local/recovery") return send(200, recovery);
