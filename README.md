@@ -17,7 +17,7 @@ Suppliers can participate through an invitation link even if they have never use
 | Aligning on what to deliver | [Product brief](docs/product/PRD.md) and [quotation rules](docs/product/POLICY.md) |
 | Starting a coding session | [Agent instructions](AGENTS.md) and [build plan](PLAN.md) |
 | Connecting the UI and backend | [Architecture](docs/architecture.md), [API](docs/api.md) and [design decisions](docs/adr/001-mvp.md) |
-| Reviewing data access | [Security boundaries](SECURITY.md) |
+| Reviewing data access | [Security boundaries](SECURITY.md) and [operations and pilot readiness](docs/operations.md) |
 | Testing or presenting | [Acceptance tests](docs/testing.md) and [demo runbook](docs/runbooks/demo.md) |
 
 **Scope limit** — ThirdBid checks the contents of a quotation against a buyer’s policy. It does not certify a vendor’s identity, solvency, reputation or legal compliance. All demo bids and orders are fictional.
