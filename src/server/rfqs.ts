@@ -2,7 +2,9 @@ import type { CreateRfqInput, Invitation, OpenRfqInput, Policy, RfqSummary } fro
 import { db, digest, token, type Sql } from "./db";
 import type { Buyer } from "./buyer";
 import { audit, notify, rfqLink } from "./events";
-import { fail } from "./http";
+import { fail, validate } from "./http";
+import { PolicySchema } from "@/lib/contract";
+import { todayIST } from "./india-date";
 
 export type Round = RfqSummary & { policy: Policy; createdBy: {userId:string; email:string}; orgName:string };
 export const roundColumns = (now: "$2" | "$4") => `r.id,r.title,r.created_at AS "createdAt",r.opens_at AS "opensAt",r.closes_at AS "closesAt",
@@ -27,7 +29,16 @@ export function listRfqs(buyer: Buyer, sql: Sql = db(), now = new Date()) {
     [buyer.orgId,now]);
 }
 
+function checkPolicy(policy: Policy, now: Date) {
+  validate(PolicySchema, policy);
+  if (policy.itemDescription.trim().length < 3 || policy.deliveryCity.trim().length < 2)
+    fail("VALIDATION_FAILED", "Enter the item description and delivery city.");
+  if (policy.deliverByDate < todayIST(now))
+    fail("VALIDATION_FAILED", "Delivery cannot be in the past (India time).");
+}
+
 export async function createRfq(buyer: Buyer, input: CreateRfqInput) {
+  checkPolicy(input.policy, new Date());
   return db().tx(async sql => {
     const [row] = await sql.query<{ id:string }>(`INSERT INTO procurement_requests(org_id,created_by,title,policy_snapshot)
       VALUES ($1,$2,$3,$4) RETURNING id`, [buyer.orgId,buyer.userId,input.title,input.policy]);
@@ -56,6 +67,7 @@ export function openRfq(id: string, buyer: Buyer, input: OpenRfqInput) {
     const now = new Date();
     const rfq = await round(sql,id,orgId,now);
     if (rfq.state !== "DRAFT") fail("RFQ_NOT_DRAFT","This RFQ has already opened.");
+    checkPolicy(rfq.policy, now);
     const closesAt = new Date(now.getTime() + input.durationSeconds * 1000).toISOString();
     const seen = new Set<string>();
     const invitations: Invitation[] = [];
@@ -79,6 +91,9 @@ export function openRfq(id: string, buyer: Buyer, input: OpenRfqInput) {
         VALUES ($1,$2,$3,$4,$5)`,[orgId,id,supplierId,digest(value),closesAt]);
       invitations.push({ supplierId, name, token:value, url:"/invite#token=" + value });
     }
+    // Reject duplicates first. A short list rolls back the entire transaction.
+    if (invitations.length < rfq.policy.minEligibleSuppliers)
+      fail("VALIDATION_FAILED", "Invite at least as many suppliers as the required eligible count.");
     await sql.query("UPDATE procurement_requests SET opens_at=$1,closes_at=$2,state='OPEN' WHERE id=$3 AND org_id=$4",
       [now,closesAt,id,orgId]);
     await audit(sql,orgId,userId,"RFQ_OPENED",id);

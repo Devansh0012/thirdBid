@@ -525,3 +525,21 @@ it("serves the same PO document only to buyer members and the winning invitation
   vi.setSystemTime(new Date(+new Date(round.closesAt)+7*86400000));
   await error(await supplierDocument(request(round.a)),403,"FORBIDDEN");
 });
+
+it("Q2 rejects expired delivery dates at India midnight and blank policy text", async () => {
+  vi.setSystemTime(new Date("2026-12-29T18:29:59Z"));
+  const round = await draft();
+  for (const patch of [{ itemDescription: "   " }, { deliveryCity: "  " }]) {
+    await error(await create(request(manager, { title: "Test", policy: { ...policy, ...patch } })), 422, "VALIDATION_FAILED");
+  }
+  vi.setSystemTime(new Date("2026-12-29T18:30:00Z"));
+  await error(await create(request(manager, { title: "Test", policy })), 422, "VALIDATION_FAILED");
+  await error(await round.start(), 422, "VALIDATION_FAILED");
+});
+
+it("Q2 cannot open with fewer invitations than required eligible suppliers", async () => {
+  const round = await draft();
+  await error(await round.start(suppliers.slice(0, 2)), 422, "VALIDATION_FAILED");
+  expect(await (await round.read()).json()).toMatchObject({ state: "DRAFT", invitedCount: 0 });
+  expect((await round.start()).status).toBe(200);
+});

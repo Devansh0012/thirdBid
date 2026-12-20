@@ -79,10 +79,7 @@ export async function structured<T>(opts: {
   return { ok: false, reason: "error" };
 }
 
-/** IST "today" for relative date resolution. */
-export function todayIST(now = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
-}
+export { todayIST } from "../india-date";
 
 /** Every rupee amount / percentage / integer in `text` must appear in `allowed` (normalized). Guards AI prose against invented figures. */
 export function numbersAreGrounded(text: string, allowed: string[]): boolean {
