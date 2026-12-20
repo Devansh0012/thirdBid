@@ -1,3 +1,65 @@
+# PLAN — Quotient pilot hardening (from 21 Dec 2026)
+
+Public brand **Quotient**. Repository, auth identifiers, DB names, cookie names (`tb_*`) and links stay `thirdbid`. First customer: one purchasing team in India, single-item RFQs, comparable quotes plus an approval record. Brief: `Quotient-Production.md` (untracked). Everything below the `---` line further down is sprint history (19 Dec 2026) and is kept as written; its times, names (nora, maze, lava, lilo) and freezes are historical.
+
+**Agents** · Lead **gino** (Claude Code) `~/Desktop/quotient-lead` branch `pilot/experience` · Core **sora** (Codex) `~/Desktop/quotient-core` branch `pilot/core`. ACK exchanged 21 Dec 05:03 IST with both paths, base SHA `92eaf7355ea370df924613be0f9af8fc03c0590d`.
+
+**Ownership (one writer per file).** sora: `src/server/**`, `src/app/api/**`, `src/middleware.ts`, `src/lib/supabase/server.ts`, `src/lib/contract.ts` (examples agreed over hcom first), `supabase/**`, `scripts/**`, `tests/server/**`, `tests/lead/**`, `tests/eval/**`. gino: pages and layouts under `src/app/**` (not `api/`), `src/components/**`, `src/lib/api-client.ts`, `src/lib/format.ts`, `src/lib/supabase/client.ts`, `globals.css`, package files, root configs, `.env.example`, `PLAN.md`, `AGENTS.md`, README, SECURITY, `docs/**`, `tests/e2e/**`. gino reviews each sora commit with `git show` and cherry-picks accepted ones in order.
+
+**Local infrastructure (no production access).** `npm run stack:local -- --fresh` starts embedded PostgreSQL on :54329 and a local Supabase Auth stand-in on :54321 (`tests/e2e/local-auth.mjs`: ES256 JWKS, password grant, refresh, admin users; no email, signups confirmed on creation) and writes `.local-stack/env`. Then `set -a; . ./.local-stack/env; set +a; node scripts/seed.mjs` and `npm run build && npm start`. Provider keys are blank, so OpenAI and Crustdata run their offline fallbacks. The production `.env.local` in `~/Desktop/thirdBid` is never copied.
+
+## Cherry-pick ledger (sora commit → pilot/experience)
+
+| sora | picked as | Task | Review |
+| --- | --- | --- | --- |
+| 98de07c | 1a65730 | Q1 failing tests + fixtures for the nine starter cases | Accepted (tests only, expected red until Q2) |
+| b2d284f | 08c7c8c | Q2 contract: `FieldReview`, `SourceSpan`, `CommercialTerm` kinds, `fallbackReason`, `promptVersion` | Accepted |
+| 6995d9b | c066b83 | Q2 server revalidation of policy at create/open (India date, invited ≥ required eligible) | Accepted; follow-up F2.1 requested (deadline after delivery date) |
+
+## Tasks
+
+| ID | Owner | Depends | Acceptance | Status |
+| --- | --- | --- | --- | --- |
+| P1 | gino | — | Before screenshots 390/1440, public site compared, full walk, honest-promise list, docs de-staled | DONE (see Phase 1 results) |
+| Q1 | sora | — | Trace + baseline counts per layer, contract proposal, default-leak findings, failing tests committed separately | DONE 05:20 |
+| Q2 | sora | Q1 contract | Extraction fixes, eval command (≥40 cases), frozen candidate; holdouts run by gino | IN PROGRESS |
+| U-review | gino | Q2 contract | Review page: source beside terms, unresolved first, calculations, one question per ambiguity, explicit default acceptance, stale-confirmation reset, retained corrections | TODO |
+| H1 | gino | — | ≥12 holdouts locked before tuning | DONE: 14 cases, outside both worktrees. sha256 spec `e385723f…11eda5`, runner file `055c94c1…4682c4` |
+| Q3 | sora | Q2 frozen | Demo/live separation, Crustdata states, order lifecycle | TODO |
+| U-design | gino | — | Homepage + review page, two compositions each, chosen one carried through the app | TODO |
+| Q4 | sora | Q3 | Tenant isolation, roles, invites, deadlines, races, TLS, CSRF, rate limits, logging | TODO |
+| OPS | gino | — | Operations and pilot onboarding checklist | TODO |
+| REL | gino | all | Combined SHA review, checks, browser E2E, go/no-go | TODO |
+
+## Phase 1 results — the buyer's problem (21 Dec, local production build, base 92eaf73)
+
+Evidence: `tests/e2e/artifacts/before/*` (390 and 1440 px), `tests/e2e/artifacts/public/*` (public homepage, read-only), `tests/e2e/artifacts/before-walk/*` (`node tests/e2e/walk-phase1.mjs`). Artifacts are gitignored.
+
+**Public site vs local.** The public homepage at third-bid-wmhy.vercel.app is identical to the local one: "Keep the price. Fix the terms." with brand ThirdBid. Its primary CTA "Start a request" points to `/buyer/new`, which returns **404** locally (and therefore in any build of this code). "Buyer dashboard" redirects to sign-in. There is no working sample, no pilot contact and the brand is not Quotient.
+
+**Where a buyer can lose work, misread terms or hit a fake action** (observed unless marked *code*):
+
+| # | Where | Observation | Severity | Owner |
+| --- | --- | --- | --- | --- |
+| 1 | Homepage | Primary CTA 404 (`/buyer/new`) | High | gino |
+| 2 | Request review | "Budget ₹10L. Finance capped it at ₹9L." → budget field **₹10** (1000 paise), no question | Critical | sora (parse.ts:112-119) + gino (review UI) |
+| 3 | Request review | "GST invoice not required" → checkbox **ticked** (required) | Critical | sora (parse.ts:135-136) |
+| 4 | Request review | "Quotes by Friday. Deliver within 10 days of approval." → arrive-by **31 Dec 2026**, no question | Critical | sora (parse.ts:100-107) |
+| 5 | Request review | "10 laptops and 4 monitors" → quantity 10, monitors silently dropped | Critical | sora |
+| 6 | Request review | Unknown warranty / GST become unticked checkboxes, saved as `false` (not required); org defaults silently fill gaps and conflicts (*code* new/page.tsx:50,59-60) | Critical | gino |
+| 7 | Request review | Editing the request text after confirming leaves the confirmation and Save enabled; re-extract overwrites manual corrections | High | gino |
+| 8 | Request review | Per-unit budgets show only the total (₹13,00,000), not "20 × ₹65,000" | Medium | gino |
+| 9 | Request review | Laptop-specific questions (screen, RAM, SSD) appear for any text containing "laptop"; generic "laptops" is not accepted as an item | Medium | sora |
+| 10 | Request review | "Other terms noted … included in the RFQ document" but the RFQ document renders only frozen policy (*code*) | Medium | gino + sora |
+| 11 | Discovery | Provider error or zero results substitute fictional suppliers and **pre-select three** of them (*code* rfqs/[id]/page.tsx:100, discovery.ts:122-130) | High | sora (Q3) + gino |
+| 12 | Open bidding | Bidding windows offered: 45 s to 5 min only. A real request needs days; the API accepts up to 7 days | High | gino |
+| 13 | Supplier view | "Fill demo offer…" control shown to every supplier, including in a real round; placeholder price "104000" reads like a value | High | gino |
+| 14 | Everywhere | Brand still ThirdBid | Medium | gino |
+
+**What Quotient can honestly promise today.** Buyers write rules once; each invited supplier gets a private link, sees the same rules and deadline, and can revise before close; the server keeps prices out of buyer responses until close; the same rules engine checks every quote; an order needs a separate approver, and a repeat approval returns the same sandbox order. **Not yet:** reliable extraction of messy requests (items 2–6), real supplier outreach, legally effective orders, independent verification of sealed bids (application-level only), supplier vetting.
+
+---
+
 # PLAN — ThirdBid Phase 2: multi-tenant SaaS (branch `feat/saas-upgrade`)
 
 Lead **nora** (Claude Code) · Backend **maze** (Codex) · Frontend **lava** (Cursor). Contract **v2** frozen 14:05 IST in `src/lib/contract.ts` (additions only; v1 shapes still valid). MVP baseline: commit `945ca6c`, tag `mvp-sqlite-checkpoint`. Human approved Supabase, real auth, Postgres, AI integrations (19 Dec 2026).

@@ -1,8 +1,8 @@
-# ThirdBid
+# Quotient
 
-ThirdBid helps a buyer find suppliers, collect private quotes without requiring vendor accounts, and choose the lowest delivered price that meets the buyer’s rules.
+Quotient (repository and internal identifiers: `thirdbid`) helps a buyer find suppliers, collect private quotes without requiring vendor accounts, and choose the lowest delivered price that meets the buyer’s rules.
 
-**Status** — Hackathon specification for ContextCon Build Bengaluru, 19 December 2026. This package contains documentation only. It supersedes the earlier monitor example and external risk-screening proposal.
+**Status (21 Dec 2026)** — A working Next.js app (Supabase Auth, PostgreSQL, optional OpenAI and Crustdata) built during the 19 Dec 2026 ContextCon sprint, now being hardened for a supervised pilot with one Indian purchasing team. Orders are sandbox records; nothing is sent to suppliers automatically. See [PLAN.md](PLAN.md) for the current phase and evidence.
 
 ## The product in one minute
 

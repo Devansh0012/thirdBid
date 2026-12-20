@@ -1,6 +1,6 @@
 # Architecture
 
-**Proposed implementation** — One local Next.js application, TypeScript, Zod and SQLite. Use two browser sessions and simple polling. No queue, vector store or separate agent service is needed.
+**Current implementation (21 Dec 2026)** — One Next.js application with strict TypeScript and Zod, Supabase Auth for organization users, PostgreSQL through `pg` (PGlite in tests), and polling for updates. The SQLite design below is the 19 Dec MVP and is kept for history; [PLAN.md](../PLAN.md) records the v2 decisions. No queue, vector store or separate agent service.
 
 ## Responsibilities
 
