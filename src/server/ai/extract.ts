@@ -8,6 +8,7 @@
 import { z } from "zod";
 import { PolicySchema, type ParseResponse, type Policy, type SourceSpan } from "@/lib/contract";
 import { conflict, isPerUnit, keys, parseRequest, rupeesToPaise } from "@/server/parse";
+import { countedItems } from "../items";
 import { structured, todayIST } from "./client";
 
 const FIELDS = ["itemDescription", "quantity", "deliveryCity", "deliverByDate", "maxTotalPaise", "maxAdvancePercent", "requireWarranty", "requireGstInvoice", "minEligibleSuppliers"] as const satisfies readonly (keyof Policy)[];
@@ -155,6 +156,30 @@ export async function extractRequirements(text: string, now = new Date()): Promi
       && amountToPaise(x.budget) !== (out.calculation?.unitPaise ?? out.fields.maxTotalPaise)
       && model.fields.maxTotalPaise !== out.fields.maxTotalPaise) {
       conflict(out, "maxTotalPaise", originals);
+    }
+  }
+  // A model may locate an unfamiliar product in prose. Require both values
+  // together in a unique, independently tokenized quote. Do not fill any
+  // commercial field or derive a price from this suggestion.
+  if (x.item && x.quantity && x.quantity.evidence === x.item.evidence &&
+    out.review!.quantity.status === "unknown" && out.review!.itemDescription.status === "unknown" &&
+    !out.commercialTerms?.some(t => t.kind === "instruction_ignored")) {
+    const candidates = countedItems(text);
+    const [candidate] = candidates;
+    if (candidates.length === 1 && candidate && !candidate.ambiguous &&
+        candidate.source.quote === x.item.evidence && candidate.name === x.item.name &&
+        /^\d{1,3}(?:,\d{3})*$|^\d+$/.test(candidate.count) &&
+        Number(candidate.count.replaceAll(",", "")) === x.quantity.value &&
+        normalize(candidate.name).split(" ").includes(normalize(x.quantity.unit)) &&
+        PolicySchema.shape.quantity.safeParse(x.quantity.value).success &&
+        PolicySchema.shape.itemDescription.safeParse(candidate.name).success) {
+      out.fields.quantity = x.quantity.value;
+      out.fields.itemDescription = candidate.name;
+      for (const key of ["quantity","itemDescription"] as const) {
+        out.review![key] = { status: "stated", sources: [candidate.source] };
+        out.evidence[key] = candidate.source.quote;
+      }
+      out.missing = keys.filter(k => out.fields[k] === undefined);
     }
   }
   if (model.fields.itemDescription && model.specifications?.length) {

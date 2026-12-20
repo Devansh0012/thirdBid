@@ -3,6 +3,7 @@ import {
   type Policy, type PolicyKey, type SourceSpan,
 } from "@/lib/contract";
 import { resolveRelativeDate, todayIST } from "./india-date";
+import { countedItems } from "./items";
 import { perUnit, rupeesToPaise } from "./amount";
 export { isPerUnit, rupeesToPaise } from "./amount";
 
@@ -37,7 +38,6 @@ export function conflict(r: ParseResponse, key: PolicyKey, sources: SourceSpan[]
 }
 
 const cities = /\b(New Delhi|Bengaluru|Bangalore|Mumbai|Delhi|Chennai|Hyderabad|Pune|Kolkata|Gurugram|Gurgaon|Noida|Ahmedabad|Jaipur|Kochi|Surat|Indore|Lucknow|Nagpur|Coimbatore|Chandigarh|Mysuru|Vadodara|Navi Mumbai|Thane|Visakhapatnam)\b/gi;
-const items = /(?<![\d.,\w-])(\d+(?:,\d+)*|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:units?\s+of\s+((?:[a-z][\w-]*)(?:[ \t]+(?!(?:for|at|to|with|and|or|by|in|each|per|budget|deliver\w*)\b)[a-z][\w-]*){0,6})|((?:(?!(?:per|each|and|or|in|of|days?|months?|weeks?|eligible|invited|quotes?|suppliers?|vendors?)\b)[\w-]+[ \t]+){0,6}?(?:laptops?|notebooks?|monitors?|desktops?|phones?|tablets?|chairs?|units?|servers?|printers?|boxes|desks?|helmets?|routers?|projectors?|pumps?|fans?|keyboards?|bottles?|bags?|tables?|scanners?|cameras?|switches?|machines?|kits?|mice|mugs?|sheets?|cartons?|headsets?|toners?|chargers?|inverters?|batteries|panels?|cables?|uniforms?|lights?)))\b/gi;
 const singular = (word: string) => word.toLowerCase().replace(/(x|ch|sh)es$/, "$1").replace(/ies$/, "y").replace(/s$/, "");
 const amounts = /(?:₹|\b(?:rs\.?|inr)\s*|\b(?:budget|cap|maximum|total)(?:\s+(?:of|is))?\s+)\s*(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|thousand|k|l)?\b/gi;
 
@@ -70,26 +70,21 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
       return " ".repeat(quote.length);
     });
 
-  const lines = Array.from(input.matchAll(items)).filter(m =>
-    !/(?:₹|\b(?:rs\.?|inr))\s*$/i.test(input.slice(0,m.index)));
-  // A second counted item may be outside the noun vocabulary.
-  for (const m of input.matchAll(/(?:^|[+;\n,]|\band)\s*(\d+(?:,\d+)*)[ \t]+([a-z][\w-]*)/gi)) {
-    if (/^(?:eligible|qualifying|qualified|valid|compliant|quotes?|vendors?|suppliers?|bids?|days?|weeks?|months?|years?|gb|tb|inch|lakh|crore|lac|or)$/i.test(m[2]!)) continue;
-    if (lines.some(line => line.index < m.index + m[0].length && line.index + line[0].length > m.index + m[0].indexOf(m[1]!))) continue;
-    if (lines.length && /s$/i.test(m[2]!)) lines.push(m);
-  }
+  const candidates = countedItems(input);
+  const lines = candidates.filter(c => c.anchored);
   if (lines.length > 1) {
-    const sources = lines.map(span);
+    const sources = lines.map(line => line.source);
     for (const source of sources) note("multi_item", source);
     for (const key of ["quantity", "itemDescription"] as const)
       conflict(r, key, sources, "Split these items into separate requests. Which item and quantity should this request cover?");
+  } else if (lines[0]?.ambiguous) {
+    for (const key of ["quantity", "itemDescription"] as const)
+      conflict(r, key, [lines[0].source], "Which item and quantity should suppliers price per unit?");
   } else if (lines[0]) {
-    const m = lines[0];
-    const s = span(m);
+    const { name, count, source: s } = lines[0];
     const range = /\b\d+\s*(?:or|to|[-–])\s*$/i.exec(input.slice(0,s.start));
     if (range) conflict(r, "quantity", [span(range), s]);
-    else put("quantity", number(m[1]!), s);
-    const name = (m[2] ?? m[3])!.trim().replace(/\s+/g, " ");
+    else put("quantity", number(count), s);
     const product = name.replace(/\s+(?:laptops?|notebooks?|units?)$/i, "");
     const screen = /\b(\d{2}(?:\.\d)?)[\s-]?(?:inch|in\b|")/i.exec(input);
     const ram = /\b(\d{1,3})\s?GB\s+(?:of\s+)?RAM\b/i.exec(input);
@@ -123,7 +118,7 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     const unit = !!suffix || /\b(?:per (?:unit|piece|item)|unit price|each)\s*(?:is|of|:|at)?\s*$/i.test(before);
     if (suffix) { s.end += suffix.length; s.quote = text.slice(s.start, s.end); }
     const scope = suffix.trim().match(/^(?:per\s+|\/\s*)([a-z]+)/i)?.[1]?.toLowerCase();
-    const itemUnit = singular((lines[0]?.[2] ?? lines[0]?.[3])?.split(/\s+/).at(-1) ?? "");
+    const itemUnit = singular(lines[0]?.name.split(/\s+/).at(-1) ?? "");
     const mismatch = scope && !/^(?:unit|piece|pc|item|each|set)$/i.test(scope) &&
       singular(scope) !== itemUnit;
     const ambiguous = /^\s*(?:[-–]\s*\d|(?:to|or)\s+\d|million|billion|thousands|[.]\d)/i.test(after)
