@@ -217,3 +217,27 @@ it("blocks malformed quantity grouping", () => {
 it("prevents a count taken from a year or a processor specification", () => {
   expect(parseRequest("2027 delivery. 12 core CPU.").fields.quantity).toBeUndefined();
 });
+
+it("interprets postfixed quantities and price per piece", () => {
+  const r = parseRequest("Printer cartridges x 120, ₹900 a piece, Ahmedabad.");
+  expect(r.fields).toMatchObject({ itemDescription: "Printer cartridges", quantity: 120, maxTotalPaise: 10800000 });
+  expect(r.calculation?.unitPaise).toBe(90000);
+});
+
+it.each([[2027, "28"], [2028, "29"]])("uses the last calendar day for end of February %i", (year, day) => {
+  const r = parseRequest("Deliver by end of February " + year, new Date("2026-12-21T00:00Z"));
+  expect(r.fields.deliverByDate).toBe(year + "-02-" + day);
+  expect(r.review?.deliverByDate.status).toBe("derived");
+});
+
+it("keeps a worded advance and invitation target separate", () => {
+  const r = parseRequest("Minimum three suppliers to be invited. Advance up to 10 percent.");
+  expect(r.fields).toEqual({ maxAdvancePercent: 10 });
+  expect(r.commercialTerms).toContainEqual(expect.objectContaining({ kind: "invite_count", enforced: false }));
+});
+
+it("recognises explicit none and a per-item price shorthand", () => {
+  const r = parseRequest("Need 25 laptops for Bengaluru. Each should cost under 70k. Advance: none.");
+  expect(r.fields).toMatchObject({ maxAdvancePercent: 0, maxTotalPaise: 175000000 });
+  expect(r.calculation).toEqual({ unitPaise: 7000000, quantity: 25, totalPaise: 175000000 });
+});

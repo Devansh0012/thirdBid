@@ -39,7 +39,7 @@ export function conflict(r: ParseResponse, key: PolicyKey, sources: SourceSpan[]
 
 const cities = /\b(New Delhi|Bengaluru|Bangalore|Mumbai|Delhi|Chennai|Hyderabad|Pune|Kolkata|Gurugram|Gurgaon|Noida|Ahmedabad|Jaipur|Kochi|Surat|Indore|Lucknow|Nagpur|Coimbatore|Chandigarh|Mysuru|Vadodara|Navi Mumbai|Thane|Visakhapatnam)\b/gi;
 const singular = (word: string) => word.toLowerCase().replace(/(x|ch|sh)es$/, "$1").replace(/ies$/, "y").replace(/s$/, "");
-const amounts = /(?:₹|\b(?:rs\.?|inr)\s*|\b(?:budget|cap|maximum|total)(?:\s+(?:of|is))?\s+)\s*(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|thousand|k|l)?\b/gi;
+const amounts = /(?:\beach\s+(?:should\s+)?cost\s+(?:under|up to|at most)\s*(?:₹|rs\.?|inr)?|₹|\b(?:rs\.?|inr)\s*|\b(?:budget|cap|maximum|total)(?:\s+(?:of|is))?\s+)\s*(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|thousand|k|l)?\b/gi;
 
 export function parseRequest(text: string, now = new Date()): ParseResponse {
   const review = Object.fromEntries<FieldReview>(keys.map(k => [k, { status: "unknown", sources: [] }])) as Record<PolicyKey, FieldReview>;
@@ -115,7 +115,9 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     }
     const amount = rupeesToPaise(m[1]!, m[2]);
     const suffix = after.match(perUnit)?.[0] ?? "";
-    const unit = !!suffix || /\b(?:per (?:unit|piece|item)|unit price|each)\s*(?:is|of|:|at)?\s*$/i.test(before);
+    const each = /^each\b/i.test(s.quote);
+    if (each && /\bunder\b/i.test(s.quote)) note("other", s);
+    const unit = each || !!suffix || /\b(?:per (?:unit|piece|item)|unit price|each)\s*(?:is|of|:|at)?\s*$/i.test(before);
     if (suffix) { s.end += suffix.length; s.quote = text.slice(s.start, s.end); }
     const scope = suffix.trim().match(/^(?:per\s+|\/\s*)([a-z]+)/i)?.[1]?.toLowerCase();
     const itemUnit = singular(lines[0]?.name.split(/\s+/).at(-1) ?? "");
@@ -137,7 +139,7 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     }
   }
 
-  for (const m of input.matchAll(/\b(?:no|zero)\s+(?:advance|upfront)|(?<![.\d-])(\d+(?:\.\d+)?)\s*%\s*(?:advance|upfront)|\b(?:advance|upfront)(?:\s+payment)?(?:\s+(?:of|up to|max(?:imum)?|at most|capped at|is|not more than))*\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%/gi))
+  for (const m of input.matchAll(/\b(?:no|zero)\s+(?:advance|upfront)|\b(?:advance|upfront)\s*[:=-]?\s*none\b|(?<![.\d-])(\d+(?:\.\d+)?)\s*(?:%|percent\b)\s*(?:advance|upfront)|\b(?:advance|upfront)(?:\s+payment)?(?:\s+(?:of|up to|max(?:imum)?|at most|capped at|is|not more than))*\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:%|percent\b)/gi))
     put("maxAdvancePercent", Number(m[1] ?? m[2] ?? 0), span(m));
 
   for (const m of input.matchAll(/\b(?:(?:do not require|not required|no|without|optional|require|mandatory)\s+(?:an?\s+)?)?(?:manufacturer(?:'s)?\s+)?(?:warranty|(?:GST\s+)?invoices?)\b(?:(?:\s*[:=-]\s*|\s+)(?:(?:is|are)\s+)?(?:not\s+(?:required|needed|mandatory|applicable)|n\s*\/\s*a|optional|required|mandatory|needed)\b)?/gi)) {
@@ -149,6 +151,8 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
       if (!required) note("invoice_optional", s);
     }
   }
+  for (const m of input.matchAll(/\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:suppliers?|vendors?|bidders?)\s+to be invited\b/gi))
+    note("invite_count", span(m));
   for (const m of input.matchAll(/\b(?:invite|inviting|send to|shortlist|approach)\s+(?:at least\s+)?(?:\d+|\w+)\s+(?:suppliers?|vendors?|bidders?|companies)\b/gi))
     note("invite_count", span(m));
   for (const m of input.matchAll(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(eligible|qualified|qualifying|valid|compliant)\s+(?:suppliers?|vendors?|bids?|quotes?|quotations?|bidders?)\b/gi)) {
@@ -168,6 +172,12 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
       return " ".repeat(quote.length);
     });
   const months = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
+  for (const m of dates.matchAll(/\bby\s+(?:the\s+)?end of\s+([a-z]{3,9})\s+(\d{4})\b/gi)) {
+    const month = months.indexOf(m[1]!.slice(0,3).toLowerCase()) + 1;
+    if (!month) continue;
+    const date = new Date(Date.UTC(Number(m[2]), month, 0)).toISOString().slice(0,10);
+    put("deliverByDate", date >= today ? date : undefined, span(m), true);
+  }
   const absolute = /\b(?:by|before|on|arrival|deliver(?:y)?(?: date)?)\s*:?\s*(?:(\d{4}-\d{2}-\d{2})|(?:(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})|([a-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?)(?:,?\s+(\d{4}))?)\b/gi;
   for (const m of dates.matchAll(absolute)) {
     const s = span(m);

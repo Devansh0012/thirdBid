@@ -39,5 +39,13 @@ export function countedItems(input: string): CountedItem[] {
     const anchored = boundary.test(before) || nouns.test(raw);
     found.push({ count: m[1]!, name, source: { start: m.index, end, quote: input.slice(m.index,end) }, ambiguous, anchored });
   }
+  for (const m of input.matchAll(/(?:^|[,;\n.])\s*([a-z][\w-]*(?:[ \t]+[\w-]+){0,5}?)[ \t]+[x×][ \t]+(\d+(?:,\d+)*)\b/gi)) {
+    const name = m[1]!;
+    if (name.split(/\s+/).some(w => excluded.test(w) || stop.test(w))) continue;
+    const start = m.index + m[0].indexOf(name);
+    const end = m.index + m[0].length;
+    const ambiguous = !/^\d+$|^\d{1,3}(?:,\d{3})+$/.test(m[2]!) || /^\s*[%×]/.test(input.slice(end));
+    found.push({ name, count: m[2]!, source: { start, end, quote: input.slice(start, end) }, anchored: true, ambiguous });
+  }
   return found;
 }
