@@ -6,24 +6,31 @@ import { formatCountdown, formatDate, formatINR } from "@/lib/format";
 
 export function cx(...c: (string | false | null | undefined)[]) { return c.filter(Boolean).join(" "); }
 
-export function Shell({ children, role, right }: { children: React.ReactNode; role: "buyer" | "supplier" | "public"; right?: React.ReactNode }) {
+/** Wordmark. The repository and identifiers stay "thirdbid"; the public brand is Quotient. */
+export function Brand({ className, tone = "ink" }: { className?: string; tone?: "ink" | "paper" }) {
+  return (
+    <span className={cx("inline-flex items-baseline gap-1.5", className)}>
+      <span className={cx("font-display text-[1.35rem] font-semibold leading-none tracking-tight", tone === "paper" ? "text-white" : "text-slate-900")}>Quotient</span>
+      <span aria-hidden className="h-1.5 w-1.5 translate-y-[-1px] rounded-full bg-accent-500" />
+    </span>
+  );
+}
+
+export function Shell({ children, role, right, wide }: { children: React.ReactNode; role: "buyer" | "supplier" | "public"; right?: React.ReactNode; wide?: boolean }) {
   return (
     <div className="min-h-screen">
-      <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/85 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <Link href={role === "supplier" ? "/supplier" : "/"} className="flex items-center gap-2">
-            <span className="grid h-8 w-8 place-items-center rounded-lg bg-indigo-600 text-sm font-bold text-white">3B</span>
-            <span className="text-lg font-semibold tracking-tight">ThirdBid</span>
-            <span className="hidden rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 sm:inline">Sandbox · fictional data</span>
+      <header className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/90 backdrop-blur">
+        <div className={cx("mx-auto flex items-center justify-between gap-3 px-4 py-3 sm:px-6", wide ? "max-w-7xl" : "max-w-6xl")}>
+          <Link href={role === "supplier" ? "/supplier" : "/"} className="flex items-center gap-2 rounded-sm" aria-label="Quotient home">
+            <Brand />
           </Link>
           <div className="flex items-center gap-3 text-sm text-slate-600">
-            {role === "buyer" && <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium">Buyer workspace</span>}
-            {role === "supplier" && <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">Private supplier link</span>}
+            {role === "supplier" && <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700">Private supplier link</span>}
             {right}
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">{children}</main>
+      <main className={cx("mx-auto px-4 py-6 sm:px-6 sm:py-8", wide ? "max-w-7xl" : "max-w-6xl")}>{children}</main>
     </div>
   );
 }

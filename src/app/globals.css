@@ -1,17 +1,68 @@
 @import "tailwindcss";
 
+/*
+ * Quotient visual system. Quiet, high-contrast editorial: ink on warm paper, one marigold accent.
+ * The neutral scale replaces Tailwind's slate and the indigo scale becomes ink, so every existing
+ * screen inherits the system without per-page colour edits. Semantic colours (emerald pass, rose
+ * fail, amber needs-decision) stay distinct from the accent and always come with a text label.
+ */
 @theme {
-  --font-sans: "Inter", "InterVariable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --color-brand-50: #eef2ff;
-  --color-brand-100: #e0e7ff;
-  --color-brand-600: #4338ca;
-  --color-brand-700: #3730a3;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif;
+  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, "Charter", "Source Serif Pro", "Noto Serif", Georgia, serif;
+  --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, monospace;
+
+  --color-slate-50: #f7f5f0;
+  --color-slate-100: #efebe3;
+  --color-slate-200: #e1dbcf;
+  --color-slate-300: #c9c1b2;
+  --color-slate-400: #9c9384;
+  --color-slate-500: #6e675b;
+  --color-slate-600: #575146;
+  --color-slate-700: #403b33;
+  --color-slate-800: #2a2621;
+  --color-slate-900: #1a1713;
+  --color-slate-950: #0f0d0a;
+
+  --color-indigo-50: #f3f0e8;
+  --color-indigo-100: #e8e3d6;
+  --color-indigo-200: #d6cfbe;
+  --color-indigo-300: #b9b09c;
+  --color-indigo-400: #8a8170;
+  --color-indigo-500: #4a443b;
+  --color-indigo-600: #1a1713;
+  --color-indigo-700: #0f0d0a;
+  --color-indigo-800: #0f0d0a;
+  --color-indigo-900: #0f0d0a;
+
+  --color-violet-50: #f3f0e8;
+  --color-violet-200: #e1dbcf;
+
+  --color-accent-50: #fff8e1;
+  --color-accent-100: #fcedb8;
+  --color-accent-200: #f8dc7c;
+  --color-accent-300: #f2c94c;
+  --color-accent-500: #d79a12;
+  --color-accent-700: #7a5200;
+  --color-accent-800: #5b3d00;
+
+  --color-paper: #fbfaf7;
 }
 
 html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
-body { font-feature-settings: "cv11", "ss01", "tnum" 0; letter-spacing: -0.005em; }
-.tabular { font-variant-numeric: tabular-nums; }
+body { letter-spacing: -0.003em; }
+.tabular, .num { font-variant-numeric: tabular-nums; }
+.font-display { font-family: var(--font-display); letter-spacing: -0.01em; }
+
+/* Text the parser relied on. Used in the source panel and the homepage sample. */
+mark.evidence { background: var(--color-accent-100); color: inherit; border-radius: 2px; padding: 0 1px; box-shadow: inset 0 -2px 0 var(--color-accent-300); }
+mark.evidence[data-active="true"] { background: var(--color-accent-300); box-shadow: inset 0 -2px 0 var(--color-accent-500); }
+mark.conflict { background: #fde4e1; color: inherit; border-radius: 2px; box-shadow: inset 0 -2px 0 #e0675a; }
+
+:focus-visible { outline: 2px solid var(--color-slate-900); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 
 @media print {
   .no-print { display: none !important; }
