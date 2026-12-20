@@ -68,8 +68,8 @@ export async function structured<T>(opts: {
       log(opts.task, "ok", { model, ms: Date.now() - t0 });
       return { ok: true, data: parsed.data, model, ms: Date.now() - t0 };
     } catch (e) {
-      const status = (e as { status?: number }).status;
-      const name = (e as Error).name;
+      const status = (e as { status?: number } | null)?.status;
+      const name = e instanceof Error ? e.name : "";
       if (status === 404 && i < models.length - 1) { log(opts.task, "model_unavailable_fallback", { model, fallback: models[i + 1] }); continue; }
       const reason = name.includes("Timeout") || name === "AbortError" ? "timeout" : status ? "http_error" : "error";
       log(opts.task, reason, { model, status, ms: Date.now() - t0 });

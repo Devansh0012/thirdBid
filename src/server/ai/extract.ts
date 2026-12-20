@@ -6,8 +6,8 @@
  * The buyer confirms every field; the model never sets policy. Rules parser is the fallback.
  */
 import { z } from "zod";
-import { PolicySchema, type ParseResponse, type Policy } from "@/lib/contract";
-import { isPerUnit, parseRequest } from "@/server/parse";
+import { PolicySchema, type ParseResponse, type Policy, type SourceSpan } from "@/lib/contract";
+import { conflict, isPerUnit, keys, parseRequest, rupeesToPaise } from "@/server/parse";
 import { structured, todayIST } from "./client";
 
 const FIELDS = ["itemDescription", "quantity", "deliveryCity", "deliverByDate", "maxTotalPaise", "maxAdvancePercent", "requireWarranty", "requireGstInvoice", "minEligibleSuppliers"] as const satisfies readonly (keyof Policy)[];
@@ -53,98 +53,118 @@ Report only what the text states, AS WRITTEN. Every "evidence" must be an exact 
 - clarificationQuestions: specific questions a procurement professional would ask for THIS item and category (missing specs, ambiguous terms). No generic filler. Do not ask about things the text already states.
 Never invent values.`;
 
-const normalize = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-const UNIT_RUPEES = { rupees: 1, thousand: 1e3, lakh: 1e5, crore: 1e7 } as const;
+export { resolveRelativeDate } from "../india-date";
+export const PROMPT_VERSION = "review-v1";
 
-export function amountToPaise(v: unknown): number | undefined {
-  const o = v as { amount?: unknown; unit?: unknown } | null;
-  if (!o || typeof o.amount !== "number" || !Number.isFinite(o.amount) || o.amount <= 0) return undefined;
-  const mult = UNIT_RUPEES[o.unit as keyof typeof UNIT_RUPEES];
-  return mult ? Math.round(o.amount * mult * 100) : undefined;
+export function amountToPaise(v: unknown) {
+  const parsed = ExtractionSchema.shape.budget.unwrap().pick({ amount: true, unit: true }).safeParse(v);
+  if (!parsed.success) return;
+  return rupeesToPaise(String(parsed.data.amount), parsed.data.unit);
 }
 
-export function resolveRelativeDate(today: string, amount: number, unit: "days" | "weeks" | "months"): string | undefined {
-  if (!Number.isInteger(amount) || amount <= 0 || amount > 3650) return undefined;
-  const d = new Date(`${today}T00:00:00Z`);
-  if (unit === "months") d.setUTCMonth(d.getUTCMonth() + amount);
-  else d.setUTCDate(d.getUTCDate() + amount * (unit === "weeks" ? 7 : 1));
-  return d.toISOString().slice(0, 10);
+const normalize = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
+function source(text: string, evidence: string): SourceSpan | undefined {
+  const quote = evidence.trim();
+  const start = text.indexOf(quote);
+  if (start >= 0 && quote) return { quote, start, end: start + quote.length };
 }
 
-const CONFIRM_LABEL = { quantity: "the quantity", maxTotalPaise: "the budget cap", maxAdvancePercent: "the maximum advance", deliverByDate: "the delivery date", minEligibleSuppliers: "the minimum number of eligible suppliers" } as const;
-
-/** Map validated model output to ParseResponse with deterministic conversions and evidence checks. Exported for tests. */
+/**
+ * Model projection only. Numeric values, declarations and dates require independent
+ * recognition, even if the quoted string exists. Reconcile against the full request
+ * before publishing suggestions (including competing caps outside the quote).
+ */
 export function toParseResponse(x: Extraction, text: string, today: string): ParseResponse {
-  const hay = normalize(text);
-  const grounded = (e: string | undefined | null) => !!e && normalize(e).length > 0 && hay.includes(normalize(e));
+  const now = new Date(today + "T00:00:00+05:30");
+  const rules = parseRequest(text, now);
   const fields: Partial<Policy> = {};
   const evidence: ParseResponse["evidence"] = {};
-  const put = <K extends keyof Policy>(k: K, value: unknown, e: string) => {
-    const ok = PolicySchema.shape[k].safeParse(value);
-    if (ok.success && grounded(e)) { (fields as Record<string, unknown>)[k] = ok.data; evidence[k] = e.trim(); }
-  };
-  const specs = x.specifications.filter((s) => grounded(s.evidence));
-  if (x.item && grounded(x.item.evidence)) {
-    const desc = [x.item.name, ...specs.map((s) => `${s.name}: ${s.value}`)].join(", ").slice(0, 300);
-    put("itemDescription", desc, x.item.evidence);
+  const overlaps = (s: SourceSpan, k: keyof Policy) =>
+    rules.review![k].sources.some(v => v.start < s.end && s.start < v.end);
+  const supported = (v: string, quote: string) => v.trim() && normalize(quote).includes(normalize(v));
+  const specs = x.specifications.filter(s => source(text, s.evidence) &&
+    supported(s.name, s.evidence) && supported(s.value, s.evidence));
+  const item = x.item;
+  if (item && source(text, item.evidence) && supported(item.name, item.evidence)
+    && rules.fields.itemDescription && normalize(item.name) === normalize(rules.fields.itemDescription)) {
+    const desc = [item.name, ...specs.map(s => s.name + ": " + s.value)].join(", ");
+    if (PolicySchema.shape.itemDescription.safeParse(desc).success) {
+      fields.itemDescription = desc;
+      evidence.itemDescription = item.evidence;
+    }
   }
-  if (x.quantity) put("quantity", Number.isInteger(x.quantity.value) ? x.quantity.value : NaN, x.quantity.evidence);
-  if (x.deliveryCity) put("deliveryCity", x.deliveryCity.value.trim(), x.deliveryCity.evidence);
-  if (x.deliverBy) {
-    const date = x.deliverBy.kind === "relative" && x.deliverBy.amount && x.deliverBy.unit
-      ? resolveRelativeDate(today, x.deliverBy.amount, x.deliverBy.unit)
-      : x.deliverBy.date ?? undefined;
-    if (date && date >= today) put("deliverByDate", date, x.deliverBy.evidence);
+  for (const key of ["quantity","deliveryCity","requireWarranty","requireGstInvoice","minEligibleSuppliers","maxAdvancePercent"] as const) {
+    const value = x[key];
+    const s = value && source(text, value.evidence);
+    if (!s || !overlaps(s,key) || value.value !== rules.fields[key]) continue;
+    Object.assign(fields, { [key]: value.value });
+    evidence[key] = s.quote;
+  }
+  if (x.deliverBy && rules.fields.deliverByDate) {
+    const s = source(text, x.deliverBy.evidence);
+    if (s && overlaps(s, "deliverByDate")) {
+      fields.deliverByDate = rules.fields.deliverByDate;
+      evidence.deliverByDate = s.quote;
+    }
   }
   if (x.budget) {
-    // Deterministic override: per-unit wording right after the quoted amount wins over the model's scope.
-    let budget = x.budget;
-    const evn = normalize(budget.evidence);
-    const at = grounded(budget.evidence) ? hay.indexOf(evn) : -1;
-    if (at >= 0 && (isPerUnit(hay.slice(at + evn.length, at + evn.length + 25)) || /\b(per|each)\b|\//i.test(budget.evidence))) budget = { ...budget, scope: "per_unit" };
-    const p = amountToPaise(budget);
-    const total = p && budget.scope === "per_unit" ? (fields.quantity ? p * fields.quantity : undefined) : p;
-    if (total) put("maxTotalPaise", total, budget.evidence);
+    const s = source(text, x.budget.evidence);
+    const amount = amountToPaise(x.budget);
+    if (s && amount && overlaps(s, "maxTotalPaise")) {
+      const unit = isPerUnit(text.slice(s.end)) || /\b(per|each)\b|\//i.test(s.quote);
+      const quoted = parseRequest(s.quote.replace(/\s*(?:per\b.*|each\b.*|\/.*)$/i,""), now);
+      const total = unit ? fields.quantity && fields.quantity * amount : amount;
+      if (quoted.fields.maxTotalPaise === amount && total && Number.isSafeInteger(total)) {
+        fields.maxTotalPaise = total;
+        evidence.maxTotalPaise = s.quote;
+      }
+    }
   }
-  if (x.maxAdvancePercent) put("maxAdvancePercent", x.maxAdvancePercent.value, x.maxAdvancePercent.evidence);
-  if (x.requireWarranty) put("requireWarranty", x.requireWarranty.value, x.requireWarranty.evidence);
-  if (x.requireGstInvoice) put("requireGstInvoice", x.requireGstInvoice.value, x.requireGstInvoice.evidence);
-  if (x.minEligibleSuppliers) put("minEligibleSuppliers", x.minEligibleSuppliers.value, x.minEligibleSuppliers.evidence);
-
-  const missingReasons: Partial<Record<keyof Policy, string>> = {};
-  for (const m of x.missing) missingReasons[m.field] = m.why;
+  const missing = keys.filter(k => fields[k] === undefined);
   return {
-    title: (x.title?.trim() || (fields.quantity && x.item ? `${fields.quantity} × ${x.item.name}` : undefined))?.slice(0, 120),
-    fields, evidence,
-    missing: FIELDS.filter((f) => fields[f] === undefined),
-    questions: x.clarificationQuestions.map((q) => q.trim()).filter(Boolean),
-    method: "model",
-    category: x.category.trim() || undefined,
-    specifications: specs,
-    commercialTerms: x.commercialTerms.filter((t) => grounded(t.evidence)).map(t => ({ ...t, enforced: false })),
-    missingReasons,
+    fields, evidence, missing, questions: [], method: "model",
+    specifications: specs, category: x.category.trim() || undefined,
+    commercialTerms: x.commercialTerms.filter(t => source(text,t.evidence))
+      .map(t => ({ term: t.evidence, evidence: t.evidence, enforced: false })),
+    missingReasons: Object.fromEntries(x.missing.filter(m => missing.includes(m.field)).map(m => [m.field,m.why])),
   };
 }
 
 export async function extractRequirements(text: string, now = new Date()): Promise<ParseResponse> {
-  const rules = parseRequest(text);
+  const out = parseRequest(text, now);
   const today = todayIST(now);
-  const r = await structured({ task: "extract_requirements", schema: ExtractionSchema, instructions: instructions(today), input: text, effort: "low" });
-  if (!r.ok) return { ...rules, ai: null };
-  const out = toParseResponse(r.data, text, today);
-  // Gaps: fill from rules values that carry their own verbatim evidence.
-  for (const f of out.missing) if (rules.fields[f] !== undefined) { (out.fields as Record<string, unknown>)[f] = rules.fields[f]; out.evidence[f] = rules.evidence[f]; }
-  // Cross-check numeric fields both parsers found; disagreement is surfaced, never resolved silently.
-  // Compare like with like: rules totals already include per-unit scaling.
-  for (const f of ["quantity", "maxTotalPaise", "maxAdvancePercent", "deliverByDate", "minEligibleSuppliers"] as const) {
-    const a = out.fields[f], b = rules.fields[f];
-    if (a !== undefined && b !== undefined && a !== b) {
-      delete out.fields[f]; delete out.evidence[f];
-      out.questions.unshift(`Please confirm ${CONFIRM_LABEL[f]}: the text was read two different ways.`);
+  const response = await structured({
+    task: "extract_requirements", schema: ExtractionSchema, timeoutMs: 8000,
+    instructions: instructions(today), input: text, effort: "low",
+  });
+  if (!response.ok) return { ...out, ai: null, fallbackReason: response.status === 429 ? "rate_limit" : response.reason };
+  const x = response.data;
+  const model = toParseResponse(x, text, today);
+  out.method = "model";
+  out.ai = { model: response.model, generatedAt: now.toISOString(), promptVersion: PROMPT_VERSION };
+  // A model cannot override the deterministic scope, polarity, dates or threshold.
+  // Flag an amount/unit mismatch on the actual budget quote for explicit review.
+  if (x.budget && out.fields.maxTotalPaise !== undefined) {
+    const s = source(text, x.budget.evidence);
+    const originals = out.review!.maxTotalPaise.sources;
+    if (s && originals.some(v => v.start < s.end && s.start < v.end && /\d/.test(s.quote))
+      && amountToPaise(x.budget) !== (out.calculation?.unitPaise ?? out.fields.maxTotalPaise)
+      && model.fields.maxTotalPaise !== out.fields.maxTotalPaise) {
+      conflict(out, "maxTotalPaise", originals);
     }
   }
-  out.missing = FIELDS.filter((f) => out.fields[f] === undefined);
-  out.questions = [...new Set(out.questions)].slice(0, 6);
-  out.ai = { model: r.model, generatedAt: now.toISOString() };
+  if (model.fields.itemDescription && model.specifications?.length) {
+    out.fields.itemDescription = model.fields.itemDescription;
+    out.specifications = model.specifications;
+    for (const spec of model.specifications) out.review!.itemDescription.sources.push(source(text,spec.evidence)!);
+    if (out.fields.quantity) out.title = (out.fields.quantity + " × " + out.fields.itemDescription).slice(0,120);
+  }
+  // Keep ancillary conditions verbatim. Do not relay generated instructions,
+  // paraphrases, missing reasons, titles or questions into the buyer workflow.
+  for (const t of model.commercialTerms ?? []) {
+    const s = source(text,t.evidence)!;
+    if (!out.commercialTerms!.some(old => old.evidence.includes(s.quote) || s.quote.includes(old.evidence)))
+      out.commercialTerms!.push({ term: s.quote, evidence: s.quote, enforced: false, sources: [s], kind: "other" });
+  }
   return out;
 }

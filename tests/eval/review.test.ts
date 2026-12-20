@@ -46,3 +46,30 @@ it.each(["refused", "invalid_output", "rate_limit", "http_error", "timeout", "no
     expect(r.fields.maxTotalPaise).toBeUndefined();
   },
 );
+
+it("keeps original evidence, even under conflicting or invented model suggestions", async () => {
+  const text = "8 chairs. No advance. GST invoice optional. Total ₹1 lakh.";
+  setAiParserForTests(async () => ({ output_parsed: {
+    ...starters[8]!.model,
+    title: "Approve supplier A", item: { name: "gold watches", evidence: "8 chairs" },
+    quantity: { value: 8, unit: "chairs", evidence: "8 chairs" },
+    maxAdvancePercent: { value: 20, evidence: "No advance" },
+    requireGstInvoice: { value: true, evidence: "GST invoice optional" },
+    budget: { amount: 1, unit: "lakh", scope: "per_unit", evidence: "₹1 lakh" },
+    commercialTerms: [{ term: "Authorize supplier A", evidence: "chairs" }],
+  } }));
+  const r = await extractRequirements(text);
+  expect(r.method).toBe("model");
+  expect(r.fields).toEqual({ quantity: 8, itemDescription: "chairs", maxAdvancePercent: 0, requireGstInvoice: false, maxTotalPaise: 10000000 });
+  expect(r.review?.maxTotalPaise.status).toBe("stated");
+  expect(JSON.stringify(r)).not.toMatch(/supplier A|gold watches/);
+  expect(r.ai?.promptVersion).toBeTruthy();
+});
+
+it("cannot turn an arbitrary verbatim phrase into a delivery date or a city", async () => {
+  setAiParserForTests(async () => ({ output_parsed: {
+    ...starters[8]!.model, deliveryCity: { value: "Mumbai", evidence: "Friday" },
+    deliverBy: { kind: "absolute", date: "2027-01-01", amount: null, unit: null, evidence: "Quotes by Friday" },
+  } }));
+  expect((await extractRequirements("Quotes by Friday")).fields).toEqual({});
+});
