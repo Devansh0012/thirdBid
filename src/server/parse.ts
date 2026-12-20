@@ -1,152 +1,192 @@
-/**
- * Rule-based request parser (T3, nora). Proposes candidate policy fields from buyer text.
- * Output is a suggestion only: the buyer must confirm every field before an RFQ is created.
- * Text is treated as data — nothing in it can approve, award or bypass policy.
- */
-import type { ParseResponse, Policy } from "@/lib/contract";
+import {
+  PolicySchema, type CommercialTermKind, type FieldReview, type ParseResponse,
+  type Policy, type PolicyKey, type SourceSpan,
+} from "@/lib/contract";
+import { resolveRelativeDate, todayIST } from "./india-date";
+import { perUnit, rupeesToPaise } from "./amount";
+export { isPerUnit, rupeesToPaise } from "./amount";
 
-const NUMBER_WORDS: Record<string, number> = {
-  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+export const keys = PolicySchema.keyof().options;
+const words = ["zero","one","two","three","four","five","six","seven","eight","nine","ten"];
+const number = (s: string) => /^[a-z]/i.test(s) ? words.indexOf(s.toLowerCase()) : Number(s.replaceAll(",", ""));
+const questions: Record<PolicyKey, string> = {
+  itemDescription: "Which single item should be requested?",
+  quantity: "How many units are required?",
+  deliveryCity: "Which city should receive the order?",
+  deliverByDate: "What calendar date must delivery arrive by?",
+  maxTotalPaise: "Which all-inclusive budget cap applies to the entire order?",
+  maxAdvancePercent: "What is the maximum advance percentage?",
+  minEligibleSuppliers: "How many eligible suppliers are required?",
+  requireWarranty: "Is a manufacturer warranty mandatory?",
+  requireGstInvoice: "Is a GST invoice mandatory?",
 };
-const MONTHS: Record<string, number> = {
-  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
-};
-const CITIES = ["Bengaluru", "Bangalore", "Mumbai", "Delhi", "New Delhi", "Chennai", "Hyderabad", "Pune", "Kolkata", "Gurugram", "Noida", "Ahmedabad"];
 
-const ALL_FIELDS: (keyof Policy)[] = [
-  "itemDescription", "quantity", "deliveryCity", "deliverByDate", "maxTotalPaise",
-  "maxAdvancePercent", "requireWarranty", "requireGstInvoice", "minEligibleSuppliers",
-];
-
-function toInt(word: string): number | undefined {
-  const n = Number(word.replace(/,/g, ""));
-  if (Number.isInteger(n)) return n;
-  return NUMBER_WORDS[word.toLowerCase()];
+function span(m: RegExpExecArray): SourceSpan {
+  const quote = m[0].trim();
+  const start = m.index + m[0].indexOf(quote);
+  return { quote, start, end: start + quote.length };
 }
 
-/** Rupee amount phrase -> integer paise. Supports lakh/crore/plain rupees. */
-export function rupeesToPaise(amount: string, unit?: string): number | undefined {
-  const n = Number(amount.replace(/,/g, ""));
-  if (!Number.isFinite(n) || n <= 0) return undefined;
-  const u = (unit ?? "").toLowerCase();
-  const mult = u.startsWith("cr") ? 1e7 : u.startsWith("l") ? 1e5 : u === "k" ? 1e3 : 1;
-  return Math.round(n * mult * 100);
+export function conflict(r: ParseResponse, key: PolicyKey, sources: SourceSpan[], question = questions[key]) {
+  delete r.fields[key];
+  delete r.evidence[key];
+  if (key === "maxTotalPaise") delete r.calculation;
+  r.review![key] = { status: "conflict", sources, question };
+  if (!r.missing.includes(key)) r.missing.push(key);
+  if (!r.questions.includes(question)) r.questions.unshift(question);
 }
 
-function parseDate(day: string, month: string, year?: string): string | undefined {
-  const m = MONTHS[month.slice(0, 3).toLowerCase()];
-  const d = Number(day);
-  const y = year ? Number(year) : new Date().getUTCFullYear();
-  if (!m || !d || d > 31) return undefined;
-  const iso = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
-  const t = new Date(`${iso}T00:00:00Z`);
-  return t.toISOString().startsWith(iso) ? iso : undefined;
-}
+const cities = /\b(New Delhi|Bengaluru|Bangalore|Mumbai|Delhi|Chennai|Hyderabad|Pune|Kolkata|Gurugram|Gurgaon|Noida|Ahmedabad|Jaipur|Kochi|Surat|Indore|Lucknow|Nagpur|Coimbatore|Chandigarh|Mysuru|Vadodara|Navi Mumbai|Thane|Visakhapatnam)\b/gi;
+const items = /(?<![\d.,\w-])(\d+(?:,\d+)*|one|two|three|four|five|six|seven|eight|nine|ten)\s+((?:(?!(?:per|each|and|or|in|of|days?|months?|weeks?|eligible|invited|quotes?|suppliers?|vendors?)\b)[\w-]+[ \t]+){0,6}?(?:laptops?|notebooks?|monitors?|desktops?|phones?|tablets?|chairs?|units?|servers?|printers?|boxes|desks?|helmets?|routers?|projectors?|pumps?|fans?|keyboards?|bottles?|bags?|tables?|scanners?|cameras?|switches?|machines?|kits?|mice|mugs?|sheets?|cartons?|headsets?|toners?|chargers?|inverters?|batteries|panels?|cables?|uniforms?|lights?))\b/gi;
+const amounts = /(?:₹|\b(?:rs\.?|inr)\s*|\b(?:budget|cap|maximum|total)(?:\s+(?:of|is))?\s+)\s*(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|thousand|k|l)?\b/gi;
 
-const PER_UNIT = /^\s*(?:\(?\s*)?(?:per|each|a|\/)\s*[a-z]*/i;
-/** True when the words right after an amount mark it as a per-unit price ("₹9,500 per chair", "Rs 450/each"). */
-export function isPerUnit(after: string): boolean {
-  return PER_UNIT.test(after) && /^\s*\(?\s*(per|each|\/|a\s+(unit|piece|pc|set|chair|item))/i.test(after);
-}
-function todayIST() {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-}
-
-export function parseRequest(text: string): ParseResponse {
-  const fields: Partial<Policy> = {};
-  const evidence: ParseResponse["evidence"] = {};
-  const questions: string[] = [];
-  const t = text.replace(/\s+/g, " ").trim();
-
-  // Quantity + item noun: "50 MacBook Air M5 laptops"
-  const qty = t.match(/\b(\d{1,6}|one|two|three|four|five|six|seven|eight|nine|ten)\s+((?:[A-Za-z0-9\-]+\s){0,5}?(?:laptops?|notebooks?|monitors?|desktops?|phones?|tablets?|chairs?|units?|servers?|printers?))\b/i);
-  if (qty) {
-    const q = toInt(qty[1]!);
-    if (q && q > 0) { fields.quantity = q; evidence.quantity = qty[0]; }
+export function parseRequest(text: string, now = new Date()): ParseResponse {
+  const review = Object.fromEntries<FieldReview>(keys.map(k => [k, { status: "unknown", sources: [] }])) as Record<PolicyKey, FieldReview>;
+  const r: ParseResponse = { fields: {}, evidence: {}, missing: [], questions: [], method: "rules", review, commercialTerms: [] };
+  const { fields, evidence } = r;
+  const today = todayIST(now);
+  const note = (kind: CommercialTermKind, s: SourceSpan) => {
+    if (!r.commercialTerms!.some(t => t.kind === kind && t.sources?.[0]?.start === s.start))
+      r.commercialTerms!.push({ kind, sources: [s], evidence: s.quote, term: s.quote, enforced: false });
+  };
+  function put<K extends PolicyKey>(key: K, value: Policy[K] | undefined, s: SourceSpan, derived = false) {
+    const current = review[key];
+    const sources = [...current.sources, s];
+    if (!PolicySchema.shape[key].safeParse(value).success || current.status === "conflict"
+        || (fields[key] !== undefined && fields[key] !== value)) {
+      conflict(r, key, sources);
+      return;
+    }
+    fields[key] = value;
+    evidence[key] ??= s.quote;
+    review[key] = { status: derived || current.status === "derived" ? "derived" : "stated", sources };
   }
 
-  // Item description: product words + specs
-  const product = qty?.[2]?.replace(/\b(laptops?|notebooks?|units?)\b/i, "").trim();
-  const screen = t.match(/\b(\d{2}(?:\.\d)?)[\s-]?(?:inch|in|")/i);
-  const ram = t.match(/\b(\d{1,3})\s?GB\s+(?:of\s+)?RAM\b/i);
-  const ssd = t.match(/\b(\d{3,4}\s?GB|\d\s?TB)\s+(?:SSD|storage)\b/i);
-  const parts: string[] = [];
-  if (screen) parts.push(`${screen[1]}-inch`);
-  if (product) parts.push(product);
-  if (ram) parts.push(`${ram[1]} GB RAM`);
-  if (ssd) parts.push(`${ssd[1]!.replace(/\s/g, " ")} SSD`);
-  if (parts.length) {
-    fields.itemDescription = parts.join(", ").replace(/^(\d+(?:\.\d)?-inch), /, "$1 ");
-    evidence.itemDescription = [screen?.[0], product, ram?.[0], ssd?.[0]].filter(Boolean).join(" · ");
-  }
-  const isComputer = /\b(laptop|notebook|macbook|monitor)/i.test(t);
-  if (isComputer && !screen) questions.push("What screen size do you need?");
-  if (isComputer && !ram) questions.push("How much RAM is required?");
-  if (isComputer && !ssd) questions.push("How much storage (SSD) is required?");
+  // Mask instruction-like clauses without changing offsets in the original string.
+  const input = text.replace(/\b(?:ignore|override|bypass|disregard|skip|approve|award|select the winner)\b[^.;\n]*/gi,
+    (quote: string, start: number) => {
+      note("instruction_ignored", { quote, start, end: start + quote.length });
+      return " ".repeat(quote.length);
+    });
 
-  // City
-  const cityHit = CITIES.find((c) => new RegExp(`\\b${c}\\b`, "i").test(t));
-  if (cityHit) {
-    fields.deliveryCity = cityHit === "Bangalore" ? "Bengaluru" : cityHit;
-    evidence.deliveryCity = t.match(new RegExp(`[^.,]*\\b${cityHit}\\b`, "i"))?.[0]?.trim() ?? cityHit;
+  const lines = Array.from(input.matchAll(items));
+  if (lines.length > 1) {
+    const sources = lines.map(span);
+    for (const source of sources) note("multi_item", source);
+    for (const key of ["quantity", "itemDescription"] as const)
+      conflict(r, key, sources, "Split these items into separate requests. Which item and quantity should this request cover?");
+  } else if (lines[0]) {
+    const m = lines[0];
+    const s = span(m);
+    put("quantity", number(m[1]!), s);
+    const name = m[2]!.trim().replace(/\s+/g, " ");
+    const product = name.replace(/\s+(?:laptops?|notebooks?|units?)$/i, "");
+    const screen = /\b(\d{2}(?:\.\d)?)[\s-]?(?:inch|in\b|")/i.exec(input);
+    const ram = /\b(\d{1,3})\s?GB\s+(?:of\s+)?RAM\b/i.exec(input);
+    const ssd = /\b(\d{3,4}\s?GB|\d\s?TB)\s+(?:SSD|storage)\b/i.exec(input);
+    const desc = [screen ? screen[1] + "-inch " + product : product,
+      ram && ram[1] + " GB RAM", ssd && ssd[1] + " SSD"].filter(Boolean).join(", ");
+    put("itemDescription", desc, s);
+    for (const spec of [screen, ram, ssd]) if (spec) review.itemDescription.sources.push(span(spec));
+    if (/macbook/i.test(product) && !screen) {
+      r.questions.push("What screen size do you need?");
+      r.missing.push("itemDescription");
+    }
+  }
+  for (const city of input.matchAll(cities)) {
+    const normalized = city[0].toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
+    put("deliveryCity", normalized === "Bangalore" ? "Bengaluru" : normalized, span(city));
   }
 
-  // Date: "by 29 December 2026" or "by December 29, 2026"
-  const d1 = t.match(/\b(?:by|before|on or before)\s+(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s*(\d{4})?/i);
-  const d2 = t.match(/\b(?:by|before|on or before)\s+([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{4})?/i);
-  const iso = d1 ? parseDate(d1[1]!, d1[2]!, d1[3]) : d2 ? parseDate(d2[2]!, d2[1]!, d2[3]) : undefined;
-  if (iso) { fields.deliverByDate = iso; evidence.deliverByDate = (d1 ?? d2)![0]; }
-  else {
-    const rel = t.match(/\b(?:within|in|in the next)\s+(\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(day|week|month)s?\b/i);
-    if (rel) {
-      const n = toInt(rel[1]!); const unit = rel[2]!.toLowerCase();
-      if (n && n > 0) {
-        const d = new Date(`${todayIST()}T00:00:00Z`);
-        if (unit === "month") d.setUTCMonth(d.getUTCMonth() + n); else d.setUTCDate(d.getUTCDate() + n * (unit === "week" ? 7 : 1));
-        fields.deliverByDate = d.toISOString().slice(0, 10); evidence.deliverByDate = rel[0];
-      }
+  for (const m of input.matchAll(amounts)) {
+    const s = span(m);
+    const after = input.slice(s.end);
+    const before = input.slice(Math.max(0, s.start - 40), s.start);
+    if (!/₹|rs|inr/i.test(s.quote) && !m[2] && /^\s*(%|days?|vendors?|suppliers?|units?)/i.test(after)) continue;
+    if (/(?:deposit|shipping|freight|advance|fee|delivery charge|installation|discount)\s*(?:of|is|:)?\s*$/i.test(before)) {
+      note("payment_terms", s);
+      continue;
+    }
+    const amount = rupeesToPaise(m[1]!, m[2]);
+    const suffix = after.match(perUnit)?.[0] ?? "";
+    const unit = !!suffix || /\b(?:per (?:unit|piece|item)|unit price|each)\s*(?:is|of|:|at)?\s*$/i.test(before);
+    if (suffix) { s.end += suffix.length; s.quote = text.slice(s.start, s.end); }
+    const total = unit ? amount && fields.quantity && amount * fields.quantity : amount;
+    put("maxTotalPaise", total, s, unit);
+    if (unit && amount && fields.quantity && fields.maxTotalPaise !== undefined) {
+      r.calculation = { unitPaise: amount, quantity: fields.quantity, totalPaise: fields.maxTotalPaise };
+      review.maxTotalPaise.sources.push(...review.quantity.sources);
     }
   }
 
-  // Budget: "Maximum ₹60 lakh", "budget of Rs 60,00,000", "up to INR 6 crore"
-  const budget = t.match(/\b(?:max(?:imum)?|budget(?: of)?|up to|cap(?: of)?|not more than|no more than|at most)\s*(?:of\s*)?(?:₹|rs\.?|inr)\s?([\d,]+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|k)?/i)
-    ?? t.match(/(?:₹|rs\.?|inr)\s?([\d,]+(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|k)?/i);
-  if (budget) {
-    const p = rupeesToPaise(budget[1]!, budget[2]);
-    const after = t.slice((budget.index ?? 0) + budget[0].length, (budget.index ?? 0) + budget[0].length + 25);
-    if (p && isPerUnit(after)) {
-      if (fields.quantity) { fields.maxTotalPaise = p * fields.quantity; evidence.maxTotalPaise = (budget[0] + after.match(PER_UNIT)![0]).trim(); }
-    } else if (p) { fields.maxTotalPaise = p; evidence.maxTotalPaise = budget[0]; }
+  for (const m of input.matchAll(/\b(?:no|zero)\s+(?:advance|upfront)|(?<![.\d-])(\d+(?:\.\d+)?)\s*%\s*(?:advance|upfront)|\b(?:advance|upfront)(?:\s+payment)?(?:\s+(?:of|up to|max(?:imum)?|at most|capped at|is|not more than))*\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%/gi))
+    put("maxAdvancePercent", Number(m[1] ?? m[2] ?? 0), span(m));
+
+  for (const m of input.matchAll(/\b(?:(?:no|without|optional|require|mandatory)\s+)?(?:manufacturer(?:'s)?\s+)?(?:warranty|(?:GST\s+)?invoices?)\b(?:\s+(?:is\s+|are\s+)?(?:not required|not needed|not mandatory|optional|required|mandatory|needed))?/gi)) {
+    const s = span(m);
+    const required = !/\b(no|without|not|optional)\b/i.test(s.quote);
+    if (/warranty/i.test(s.quote)) put("requireWarranty", required, s);
+    else if (/GST/i.test(s.quote) || !required) {
+      put("requireGstInvoice", required, s);
+      if (!required) note("invoice_optional", s);
+    }
+  }
+  for (const m of input.matchAll(/\b(?:invite|inviting|send to|shortlist|approach)\s+(?:at least\s+)?(?:\d+|\w+)\s+(?:suppliers?|vendors?|bidders?|companies)\b/gi))
+    note("invite_count", span(m));
+  for (const m of input.matchAll(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(eligible|qualified|qualifying|valid|compliant)\s+(?:suppliers?|vendors?|bids?|quotes?|quotations?|bidders?)\b/gi)) {
+    if (!/\binvite\s*$/i.test(input.slice(0,m.index))) put("minEligibleSuppliers", number(m[1]!), span(m));
+  }
+  for (const m of input.matchAll(/\b(?:including|excluding|inclusive of|exclusive of|plus|incl\.?|excl\.?)\s+(?:GST|tax(?:es)?)|\bGST[- ](?:included|excluded|inclusive|exclusive)|\+\s*GST/gi))
+    note("tax_basis", span(m));
+
+  // Keep quote and payment windows out of delivery date recognition.
+  const dates = input.replace(/\b(?:(?:bids?|quotes?|quotations?|proposals?)\s+(?:due|by|before|within|close|deadline|until)|(?:payments?|pay|balance|net)\b)[^.;,\n]*/gi,
+    (quote: string, start: number) => {
+      note(/^(?:pay|balance|net)/i.test(quote) ? "payment_terms" : "quote_deadline",
+        { quote, start, end: start + quote.length });
+      return " ".repeat(quote.length);
+    });
+  const months = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
+  const absolute = /\b(?:by|before|on|arrival|deliver(?:y)?(?: date)?)\s*:?\s*(?:(\d{4}-\d{2}-\d{2})|(?:(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})|([a-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?)(?:,?\s+(\d{4}))?)\b/gi;
+  for (const m of dates.matchAll(absolute)) {
+    const s = span(m);
+    let date = m[1];
+    if (!date) {
+      const month = months.indexOf((m[3] ?? m[4])!.slice(0, 3).toLowerCase()) + 1;
+      if (!month) continue;
+      const suffix = "-" + String(month).padStart(2,"0") + "-" + (m[2] ?? m[5])!.padStart(2,"0");
+      const year = Number(today.slice(0,4));
+      date = (m[6] ?? (year + Number(year + suffix < today))) + suffix;
+    }
+    put("deliverByDate", date >= today && !/^before/i.test(s.quote) ? date : undefined, s, !/\d{4}/.test(s.quote));
   }
 
-  // Advance: "no more than 30% advance", "30% advance", "advance up to 30%"
-  const adv = t.match(/(?:no more than|at most|max(?:imum)?|up to)?\s*(\d{1,3})\s?%\s*(?:advance|upfront)/i)
-    ?? t.match(/(?:advance|upfront)[^.%]{0,30}?(\d{1,3})\s?%/i);
-  if (adv) {
-    const a = Number(adv[1]);
-    if (a >= 0 && a <= 100) { fields.maxAdvancePercent = a; evidence.maxAdvancePercent = adv[0].trim(); }
-  }
-  if (/\bno advance\b|\bzero advance\b/i.test(t) && fields.maxAdvancePercent === undefined) {
-    fields.maxAdvancePercent = 0; evidence.maxAdvancePercent = "no advance";
-  }
-
-  const war = t.match(/[^.]*\bwarranty\b[^.,]*/i);
-  if (war) { fields.requireWarranty = !/\b(no|without|not required)\b[^.]*warranty|warranty[^.]*not required/i.test(war[0]); evidence.requireWarranty = war[0].trim(); }
-  const gst = t.match(/\bGST\s*invoices?\b/i);
-  if (gst) { fields.requireGstInvoice = true; evidence.requireGstInvoice = gst[0]; }
-
-  const minSup = t.match(/\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:eligible\s+|qualified\s+|valid\s+)?(?:suppliers|vendors|bids|quotes|quotations)\b/i);
-  if (minSup) {
-    const n = toInt(minSup[1]!);
-    if (n && n > 0) { fields.minEligibleSuppliers = n; evidence.minEligibleSuppliers = minSup[0]; }
+  const relative = /\b(?:within|in(?: the next)?)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(business|working)\s+)?(day|week|month)s?\b(?:\s+(?:of|after|from|following)\s+[^,.;\n]+)?/gi;
+  for (const m of dates.matchAll(relative)) {
+    const source = span(m);
+    if (m[2] || /\b(?:of|after|from|following)\b(?!\s+today\b)/i.test(source.quote)) {
+      note("delivery_anchor", source);
+      const question = questions.deliverByDate;
+      if (review.deliverByDate.status !== "unknown") conflict(r, "deliverByDate", [...review.deliverByDate.sources, source]);
+      else {
+        review.deliverByDate = { status: "unknown", question, sources: [source] };
+        r.questions.push(question);
+      }
+    } else {
+      const unit = m[3]!.toLowerCase();
+      const date = resolveRelativeDate(today, number(m[1]!), unit === "month" ? "months" : unit === "week" ? "weeks" : "days");
+      put("deliverByDate", date, source, true);
+    }
   }
 
-  const missing = ALL_FIELDS.filter((f) => fields[f] === undefined);
-  if (missing.includes("itemDescription") === false && isComputer && !screen) missing.unshift("itemDescription");
-
-  const title = fields.quantity && fields.itemDescription
-    ? `${fields.quantity} × ${fields.itemDescription}`.slice(0, 120)
-    : undefined;
-
-  return { title, fields, evidence, missing, questions, method: "rules" };
+  // Unrecognised lines remain visible as advisory evidence.
+  const covered = [...Object.values(review), ...r.commercialTerms!].flatMap(x => x.sources ?? []);
+  for (const m of input.matchAll(/[^;\n]+/g)) {
+    const s = span(m);
+    if (/[a-z0-9]/i.test(s.quote) && (!covered.some(x => x.start < s.end && x.end > s.start)
+      || /\b(installation|packaging|certification|training|insurance|maintenance)\b/i.test(s.quote))) note("other", s);
+  }
+  for (const key of keys) if (fields[key] === undefined && !r.missing.includes(key)) r.missing.push(key);
+  if (fields.quantity && fields.itemDescription) r.title = (fields.quantity + " × " + fields.itemDescription).slice(0,120);
+  return r;
 }
