@@ -187,7 +187,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <nav className="flex h-full flex-col gap-0.5 p-2.5">
       <div className={cx("mb-3 flex items-center gap-2.5 rounded-lg px-2 py-2", mini && "justify-center px-0")}>
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-slate-900 text-[12px] font-bold text-white">{initials(active.orgName)}</span>
-        {!mini && <div className="min-w-0"><p className="truncate text-sm font-semibold leading-tight">{active.orgName}</p><p className="text-[11px] leading-tight text-slate-500">ThirdBid · {ROLE_LABEL[active.role]}</p></div>}
+        {!mini && <div className="min-w-0"><p className="truncate text-sm font-semibold leading-tight">{active.orgName}</p><p className="text-[11px] leading-tight text-slate-500">Quotient · {ROLE_LABEL[active.role]}</p></div>}
       </div>
       {nav.map((n) => (
         <Link key={n.href} href={n.href} title={mini ? n.label : undefined} className={cx("flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13.5px] font-medium transition", mini && "justify-center px-0 py-2", isActive(n.href) ? "bg-slate-100 text-slate-900" : "text-slate-600 hover:bg-slate-50 hover:text-slate-900")}>

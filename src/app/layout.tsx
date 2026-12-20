@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 
-export const metadata: Metadata = { title: "ThirdBid", description: "Fair, private quotations against buyer policy" };
+export const metadata: Metadata = { title: "Quotient", description: "Comparable supplier quotes against the rules you set, with an approval record." };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

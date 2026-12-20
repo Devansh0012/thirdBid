@@ -31,7 +31,7 @@ function SignInForm() {
 
   return (
     <AuthFrame title="Sign in" subtitle="Welcome back to your procurement workspace."
-      footer={<>New to ThirdBid? <Link href={`/sign-up${next !== "/app" ? `?next=${encodeURIComponent(next)}` : ""}`} className="font-semibold text-indigo-600 hover:underline">Create an account</Link></>}>
+      footer={<>New to Quotient? <Link href={`/sign-up${next !== "/app" ? `?next=${encodeURIComponent(next)}` : ""}`} className="font-semibold text-indigo-600 hover:underline">Create an account</Link></>}>
       <form onSubmit={onSubmit} className="space-y-4">
         <Field label="Work email"><input type="email" autoComplete="email" required className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
         <Field label="Password"><input type="password" autoComplete="current-password" required className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} /></Field>

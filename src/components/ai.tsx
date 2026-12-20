@@ -126,7 +126,7 @@ export function InsightsCard({ insights }: { insights: RfqInsights }) {
       <p className="text-sm text-slate-700">{insights.comparisonSummary}</p>
       <p className="mt-3 rounded-xl bg-slate-50 p-3 text-sm"><span className="font-semibold">Decision: </span>{insights.decisionSummary}</p>
       {!!insights.pointsToReview.length && <><p className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Points to review</p><ul className="mt-1 list-inside list-disc text-sm text-slate-700">{insights.pointsToReview.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
-      <p className="mt-3 text-xs text-slate-500">Eligibility, totals and the recommendation are computed by ThirdBid’s rules engine; the summary only explains them. Figures not present in the computed results are rejected.</p>
+      <p className="mt-3 text-xs text-slate-500">Eligibility, totals and the recommendation are computed by Quotient’s rules engine; the summary only explains them. Figures not present in the computed results are rejected.</p>
     </Card>
   );
 }

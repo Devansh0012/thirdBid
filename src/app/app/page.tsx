@@ -4,11 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import { ROLE_LABEL, useSession } from "@/components/app-shell";
 import { Card, ErrorBanner, StateBadge, cx } from "@/components/ui";
 import { api, handleAuthError } from "@/lib/api-client";
-import type { DashboardResponse, RfqState } from "@/lib/contract";
-import { formatINR, formatIST, formatLakh } from "@/lib/format";
+import type { DashboardResponse, HoldReason } from "@/lib/contract";
+import { formatIST, formatLakh } from "@/lib/format";
 
-const STATE_COLOR: Record<RfqState, string> = { DRAFT: "bg-slate-300", OPEN: "bg-emerald-500", CLOSED: "bg-amber-400", ORDERED: "bg-slate-900" };
-const STATE_LABEL: Record<RfqState, string> = { DRAFT: "Draft", OPEN: "Open for bids", CLOSED: "Closed / in review", ORDERED: "Ordered" };
 
 function Metric({ label, value, sub, tone, href }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "warn" | "ok"; href?: string }) {
   const body = (
@@ -22,102 +20,112 @@ function Metric({ label, value, sub, tone, href }: { label: string; value: React
 }
 
 function Skeleton() {
-  return <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="h-[92px] animate-pulse rounded-xl bg-slate-100" />)}</div>;
+  return <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-[92px] animate-pulse rounded-xl bg-slate-100" />)}</div>;
+}
+
+// Agreed with sora as C3.1 (DashboardResponse.actions). Local copy until the contract commit is picked.
+type Action = { rfqId: string; rfqTitle: string; kind: "OPEN_DRAFT" | "REVIEW_CLOSED" | "ON_HOLD" | "AWAITING_APPROVAL" | "DECIDE_APPROVAL" | "AWAIT_ACK"; holdReasons?: HoldReason[]; eligibleCount?: number; minEligible?: number; closesAt?: string | null; approvalId?: string; poNumber?: string; since: string };
+const HOLD_TEXT: Record<HoldReason, string> = {
+  INSUFFICIENT_ELIGIBLE: "Not enough eligible quotes",
+  TIE_FOR_LOWEST: "Two eligible quotes tie for lowest total",
+  NO_BIDS: "No quotes received",
+};
+function describe(a: Action): { what: string; why?: string; cta: string; href: string } {
+  const href = a.kind === "DECIDE_APPROVAL" && a.approvalId ? `/app/approvals/${a.approvalId}` : a.poNumber ? `/app/orders/${encodeURIComponent(a.poNumber)}` : `/app/rfqs/${a.rfqId}`;
+  switch (a.kind) {
+    case "OPEN_DRAFT": return { what: "Draft: suppliers not invited yet", cta: "Choose suppliers", href };
+    case "REVIEW_CLOSED": return { what: "Bidding closed: compare quotes and recommend", cta: "Compare", href };
+    case "ON_HOLD": return { what: "On hold", why: [...(a.holdReasons ?? []).map((r: HoldReason) => HOLD_TEXT[r]), a.eligibleCount !== undefined && a.minEligible !== undefined ? `${a.eligibleCount} of ${a.minEligible} eligible quotes needed` : null].filter(Boolean).join(" · "), cta: "See why", href };
+    case "AWAITING_APPROVAL": return { what: "Waiting for an approver", cta: "View", href };
+    case "DECIDE_APPROVAL": return { what: "Your approval is needed", cta: "Review", href };
+    default: return { what: "Order record issued; supplier has not acknowledged", cta: "View order", href };
+  }
 }
 
 export default function Dashboard() {
   const { me, active, can } = useSession();
   const [d, setD] = useState<DashboardResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = useCallback(() => api.dashboard().then((x) => { setD(x); setError(null); }).catch((e) => { if (!handleAuthError(e)) setError((e as Error).message); }), []);
+  const load = useCallback(() => api.dashboard().then((x) => { setD(x); setError(null); }).catch((e) => { if (!handleAuthError(e)) setError(`${(e as Error).message} Retrying automatically.`); }), []);
   useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [load]);
 
   const first = (me.user.fullName ?? me.user.email).split(/[ @]/)[0];
-  const breakdown = d?.statusBreakdown ?? (d ? { DRAFT: d.counts.draft, OPEN: d.counts.open, CLOSED: d.counts.closed, ORDERED: d.counts.ordered } : null);
-  const totalReq = breakdown ? Object.values(breakdown).reduce((a, b) => a + b, 0) : 0;
-  const rr = d?.responseRate;
-  const rate = rr && rr.invited ? Math.round((rr.responded / rr.invited) * 100) : null;
+  // Fallback when the server does not send an action list: derive what we can from counts and recent items.
+  const actions: Action[] | null = d ? (d as DashboardResponse & { actions?: Action[] }).actions ?? [
+    ...d.pendingApprovals.map((a): Action => ({ rfqId: a.rfqId, rfqTitle: a.rfqTitle, kind: can("approval.decide") ? "DECIDE_APPROVAL" : "AWAITING_APPROVAL", approvalId: a.id, since: a.requestedAt })),
+    ...d.recentRfqs.filter(r => r.state === "DRAFT").map((r): Action => ({ rfqId: r.id, rfqTitle: r.title, kind: "OPEN_DRAFT", since: r.createdAt })),
+    ...d.recentRfqs.filter(r => r.state === "CLOSED" && !d.pendingApprovals.some(a => a.rfqId === r.id)).map((r): Action => ({ rfqId: r.id, rfqTitle: r.title, kind: "REVIEW_CLOSED", since: r.closesAt ?? r.createdAt })),
+  ] : null;
+  const open = d?.recentRfqs.filter(r => r.state === "OPEN") ?? [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-[22px] font-semibold tracking-tight">Good to see you, {first}</h1>
-          <p className="text-sm text-slate-500">{active.orgName} · {ROLE_LABEL[active.role]} · figures update every few seconds</p>
+          <p className="text-sm text-slate-600">{active.orgName} · {ROLE_LABEL[active.role]}</p>
+          <h1 className="font-display mt-1 text-3xl font-semibold tracking-tight">What needs your action, {first}</h1>
         </div>
-        {can("rfq.write") && <Link href="/app/rfqs/new" className="inline-flex h-9 items-center justify-center rounded-lg bg-slate-900 px-3.5 text-sm font-medium text-white shadow-sm hover:bg-slate-800">New request</Link>}
+        {can("rfq.write") && <Link href="/app/rfqs/new" className="inline-flex h-10 items-center justify-center rounded-md bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800">New request</Link>}
       </div>
       <ErrorBanner error={error} />
       {!d && !error && <Skeleton />}
+      {d && actions && (
+        <section aria-labelledby="todo">
+          <h2 id="todo" className="sr-only">Needs your action</h2>
+          {actions.length === 0 ? (
+            <div className="rounded-lg border border-slate-200 bg-white p-6">
+              <p className="font-semibold">Nothing needs you right now.</p>
+              <p className="mt-1 text-sm text-slate-600">{can("rfq.write") ? "Start a request when you next need quotes. Requests that close or wait on you will appear here." : "Approvals assigned to you will appear here."}</p>
+            </div>
+          ) : (
+            <ol className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+              {actions.map((a, i) => { const x = describe(a); return (
+                <li key={a.rfqId + a.kind + i} className="flex flex-col gap-2 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="truncate font-medium">{a.rfqTitle}</p>
+                    <p className="text-sm text-slate-700">{x.what}{x.why && <span className="text-amber-900"> — {x.why}</span>}</p>
+                    <p className="text-xs text-slate-500">Since {formatIST(a.since)}</p>
+                  </div>
+                  <Link href={x.href} className="inline-flex h-9 shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold hover:bg-slate-100">{x.cta}</Link>
+                </li>
+              ); })}
+            </ol>
+          )}
+        </section>
+      )}
       {d && (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
-            <Metric label="Active requests" value={d.counts.open + d.counts.draft} sub={`${d.counts.open} open for bids · ${d.counts.draft} draft`} href="/app/rfqs" />
-            <Metric label="Approved value" value={d.approvedValuePaise != null ? formatLakh(d.approvedValuePaise) : formatLakh(d.spend.orderedTotalPaise)} sub={`${d.spend.orderedCount} purchase orders`} href="/app/orders" />
-            <Metric label="Pending approvals" value={d.counts.pendingApprovals} sub="awaiting finance" tone={d.counts.pendingApprovals ? "warn" : undefined} href="/app/approvals" />
-            <Metric label="Supplier response rate" value={rate != null ? `${rate}%` : "—"} sub={rr ? `${rr.responded} of ${rr.invited} invited (closed rounds)` : "available after rounds close"} />
-            <Metric label="Policy violations" value={d.policyViolations ?? d.policy.ineligibleQuotes} sub={`${d.policy.revisionsAfterFinding} fixed by supplier revision`} tone={(d.policyViolations ?? d.policy.ineligibleQuotes) ? "warn" : undefined} />
-          </div>
-
-          <div className="grid gap-6 lg:grid-cols-5">
-            <div className="space-y-6 lg:col-span-3">
-              <Card title="Procurement pipeline">
-                {totalReq === 0 ? <p className="text-sm text-slate-500">No requests yet. Create your first request to see the pipeline.</p> : (
-                  <>
-                    <div className="flex h-3 overflow-hidden rounded-full bg-slate-100" role="img" aria-label="Requests by status">
-                      {(Object.keys(STATE_LABEL) as RfqState[]).map((k) => breakdown![k] ? <div key={k} className={STATE_COLOR[k]} style={{ width: `${(breakdown![k] / totalReq) * 100}%` }} title={`${STATE_LABEL[k]}: ${breakdown![k]}`} /> : null)}
-                    </div>
-                    <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-                      {(Object.keys(STATE_LABEL) as RfqState[]).map((k) => (
-                        <div key={k}><dt className="flex items-center gap-1.5 text-xs text-slate-500"><span className={cx("h-2 w-2 rounded-full", STATE_COLOR[k])} />{STATE_LABEL[k]}</dt><dd className="tabular mt-0.5 text-lg font-semibold">{breakdown![k]}</dd></div>
-                      ))}
-                    </dl>
-                  </>
-                )}
-              </Card>
-              <Card title="Recent requests" action={<Link href="/app/rfqs" className="text-sm font-medium text-slate-600 hover:text-slate-900">View all →</Link>}>
-                {!d.recentRfqs.length && <p className="text-sm text-slate-500">No requests yet.</p>}
-                <ul className="-mx-2 divide-y divide-slate-100">
-                  {d.recentRfqs.map((r) => (
-                    <li key={r.id}>
-                      <Link href={`/app/rfqs/${r.id}`} className="flex items-center justify-between gap-3 rounded-lg px-2 py-2.5 hover:bg-slate-50">
-                        <div className="min-w-0"><p className="truncate text-sm font-medium">{r.title}</p><p className="text-xs text-slate-500">{r.closesAt ? `Closes ${formatIST(r.closesAt)}` : `Created ${formatIST(r.createdAt)}`}</p></div>
-                        <StateBadge state={r.state} />
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </Card>
+          {open.length > 0 && (
+            <section aria-labelledby="bidding">
+              <h2 id="bidding" className="font-display text-xl font-semibold">Bidding now</h2>
+              <p className="mt-1 text-sm text-slate-600">Quotes stay sealed until each deadline. Times are India Standard Time.</p>
+              <ul className="mt-3 divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white">
+                {open.map(r => <li key={r.id}><Link href={`/app/rfqs/${r.id}`} className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50"><span className="truncate font-medium">{r.title}</span><span className="num shrink-0 text-sm text-slate-700">Closes {formatIST(r.closesAt)}</span></Link></li>)}
+              </ul>
+            </section>
+          )}
+          <section aria-labelledby="numbers">
+            <h2 id="numbers" className="font-display text-xl font-semibold">This organisation</h2>
+            <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Metric label="Requests open or in draft" value={d.counts.open + d.counts.draft} sub={`${d.counts.open} open · ${d.counts.draft} draft`} href="/app/rfqs" />
+              <Metric label="Waiting for approval" value={d.counts.pendingApprovals} href="/app/approvals" />
+              <Metric label="Approved order records" value={d.approvedValuePaise != null ? formatLakh(d.approvedValuePaise) : formatLakh(d.spend.orderedTotalPaise)} sub={`${d.spend.orderedCount} sandbox orders`} href="/app/orders" />
+              <Metric label="Quotes fixed after a finding" value={d.policy.revisionsAfterFinding} sub={`of ${d.policyViolations ?? d.policy.ineligibleQuotes} that broke a rule (closed rounds)`} />
             </div>
-            <div className="space-y-6 lg:col-span-2">
-              <Card title="Awaiting finance" action={<Link href="/app/approvals" className="text-sm font-medium text-slate-600 hover:text-slate-900">Approvals →</Link>}>
-                {!d.pendingApprovals.length && <p className="text-sm text-slate-500">Nothing is waiting for approval.</p>}
-                <ul className="space-y-2">
-                  {d.pendingApprovals.map((a) => (
-                    <li key={a.id}><Link href={`/app/approvals/${a.id}`} className="block rounded-lg border border-slate-200 p-3 hover:border-slate-300">
-                      <p className="truncate text-sm font-medium">{a.rfqTitle}</p>
-                      <p className="tabular text-xs text-slate-500">{a.supplierName} · {formatINR(a.totalPaise)} · by {a.requestedBy.email}</p>
-                    </Link></li>
-                  ))}
-                </ul>
-              </Card>
-              <Card title="Recent activity">
-                {!d.recentActivity && <p className="text-sm text-slate-500">Activity feed unavailable.</p>}
-                {d.recentActivity?.length === 0 && <p className="text-sm text-slate-500">No activity yet.</p>}
-                <ol className="space-y-3">
-                  {d.recentActivity?.slice(0, 8).map((a) => (
-                    <li key={a.id} className="flex gap-3 text-sm">
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400" />
-                      <div className="min-w-0">
-                        <p className="text-slate-800">{a.href ? <Link href={a.href} className="hover:underline">{a.action.replace(/_/g, " ").toLowerCase()}</Link> : a.action.replace(/_/g, " ").toLowerCase()} <span className="text-slate-500">· {a.entity}</span></p>
-                        <p className="text-xs text-slate-500">{a.actor} · {formatIST(a.createdAt)}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              </Card>
-            </div>
-          </div>
+          </section>
+          <Card title="Recent requests" action={<Link href="/app/rfqs" className="text-sm font-medium text-slate-700 underline-offset-2 hover:underline">All requests</Link>}>
+            {!d.recentRfqs.length && <p className="text-sm text-slate-600">No requests yet.</p>}
+            <ul className="-mx-2 divide-y divide-slate-100">
+              {d.recentRfqs.map((r) => (
+                <li key={r.id}>
+                  <Link href={`/app/rfqs/${r.id}`} className="flex items-center justify-between gap-3 rounded-md px-2 py-2.5 hover:bg-slate-50">
+                    <div className="min-w-0"><p className="truncate text-sm font-medium">{r.title}</p><p className="text-xs text-slate-500">{r.closesAt ? `Closes ${formatIST(r.closesAt)}` : `Created ${formatIST(r.createdAt)}`}</p></div>
+                    <StateBadge state={r.state} />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </Card>
         </>
       )}
     </div>

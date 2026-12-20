@@ -87,7 +87,8 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
   const [cands, setCands] = useState<CandidatesResponse | null>(null);
   const [selected, setSelected] = useState<SupplierInput[]>([]);
   const [manual, setManual] = useState({ name: "", domain: "" });
-  const [duration, setDuration] = useState("120");
+  const [deadline, setDeadline] = useState(() => defaultDeadline());
+  const [demoRound, setDemoRound] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -97,7 +98,6 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
     setSearching(true);
     api.candidates(view.id, refresh).then((c) => {
       setCands(c);
-      if (c.status === "DEMO") setSelected((cur) => cur.length ? cur : c.candidates.slice(0, 3).map(({ name, domain, source }) => ({ name, domain, source })));
     }).catch((e: Error) => setError(`Discovery unavailable: ${e.message}. Add suppliers manually.`)).finally(() => setSearching(false));
   }, [view.id]);
   useEffect(() => { runSearch(false); }, [runSearch]);
@@ -106,6 +106,9 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
   const isSel = (c: Candidate) => selected.some((s) => norm(s) === norm(c));
   const toggle = (c: Candidate) => setSelected((cur) => isSel(c) ? cur.filter((s) => norm(s) !== norm(c)) : [...cur, { name: c.name, domain: c.domain, crustdataId: c.crustdataId, source: c.source }]);
   const dupKeys = selected.map(norm).filter((k, i, a) => a.indexOf(k) !== i);
+  const allFictional = selected.length > 0 && selected.every((s) => s.source === "fictional");
+  const closes = istToDate(deadline.date, deadline.time);
+  const tooLate = deadline.date > view.policy.deliverByDate;
 
   const [identifying, setIdentifying] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -128,7 +131,9 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
   async function open() {
     setBusy(true); setError(null);
     try {
-      const r = await api.openRfq(view.id, { suppliers: selected, durationSeconds: Number(duration) });
+      const seconds = demoRound && allFictional ? 120 : Math.floor((istToDate(deadline.date, deadline.time).getTime() - Date.now()) / 1000);
+      if (!(seconds >= 15)) throw new Error("Choose a deadline in the future.");
+      const r = await api.openRfq(view.id, { suppliers: selected, durationSeconds: seconds });
       onOpened(r.invitations);
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }
@@ -141,7 +146,7 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
             <p>{cands.label}</p>
             <p>Search: “{cands.query.searchQuery}”{cands.query.industries.length ? ` · industries: ${cands.query.industries.join(", ")}` : ""} · {cands.query.generatedBy === "model" ? "query written by AI" : "rule-based query"} {cands.ai && <AiBadge ai={cands.ai} />}</p>
             {cands.errors.length > 0 && <p className="text-amber-700">Provider: {cands.errors.join("; ")}</p>}
-            {cands.status !== "DEMO" && <p>Real companies from a directory. ThirdBid never contacts them, and selected suppliers receive only a private link that you send yourself.</p>}
+            {cands.status !== "DEMO" && <p>Real companies from a directory. Quotient never contacts them, and selected suppliers receive only a private link that you send yourself.</p>}
           </div>
         )}
         {(!cands || searching) && !error && <p className="text-sm text-slate-500">{cands ? "Refreshing…" : "Finding candidates…"}</p>}
@@ -192,25 +197,45 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
       </Card>
       <Card title="4 · Open sealed bidding">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Bidding window" hint="Same deadline for every supplier, enforced by the server clock.">
-            <select aria-label="Bidding window" className={inputCls} value={duration} onChange={(e) => setDuration(e.target.value)}>
-              <option value="45">45 seconds (live demo)</option>
-              <option value="90">90 seconds</option>
-              <option value="120">2 minutes</option>
-              <option value="300">5 minutes</option>
-              <option value="3600">1 hour</option>
-              <option value="86400">24 hours</option>
-            </select>
-          </Field>
-          <Stat label="Suppliers selected" value={selected.length} sub={`Policy needs ${view.policy.minEligibleSuppliers} eligible`} />
+          <fieldset disabled={demoRound && allFictional}>
+            <legend className="mb-1.5 block text-sm font-medium text-slate-700">Bids close (India Standard Time)</legend>
+            <div className="flex gap-2">
+              <input type="date" aria-label="Closing date" className={inputCls} value={deadline.date} min={istToday()} max={view.policy.deliverByDate} onChange={(e) => setDeadline({ ...deadline, date: e.target.value })} />
+              <input type="time" aria-label="Closing time" className={cx(inputCls, "w-32")} value={deadline.time} onChange={(e) => setDeadline({ ...deadline, time: e.target.value })} />
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
+              {[1, 3, 7].map((d) => <button key={d} type="button" className="rounded-full border border-slate-300 px-2.5 py-1 hover:bg-slate-100" onClick={() => setDeadline(defaultDeadline(d))}>In {d} day{d > 1 ? "s" : ""}, 6:00 pm</button>)}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-600">Every supplier gets the same deadline, enforced by the server clock{Number.isFinite(closes.getTime()) ? `: ${formatIST(closes.toISOString())}` : ""}.</p>
+            {tooLate && <p className="mt-1 text-xs font-medium text-rose-700">Bidding must close before the delivery date ({view.policy.deliverByDate}).</p>}
+          </fieldset>
+          <Stat label="Suppliers selected" value={selected.length} sub={selected.length < view.policy.minEligibleSuppliers ? `Select at least ${view.policy.minEligibleSuppliers}: approval needs ${view.policy.minEligibleSuppliers} eligible quotes` : `Approval needs ${view.policy.minEligibleSuppliers} eligible quotes`} />
         </div>
-        {dupKeys.length > 0 && <p className="mt-3 text-sm text-amber-700">Possible duplicate supplier: {dupKeys.join(", ")}. Remove one before opening.</p>}
+        {allFictional && (
+          <label className="mt-4 flex items-start gap-2 rounded-md bg-slate-100 p-3 text-sm">
+            <input type="checkbox" className="mt-0.5 h-4 w-4 accent-slate-900" checked={demoRound} onChange={(e) => setDemoRound(e.target.checked)} />
+            <span>Rehearsal: close bidding in 2 minutes. Available only when every selected supplier is a fictional demo supplier.</span>
+          </label>
+        )}
+        {dupKeys.length > 0 && <p className="mt-3 text-sm text-amber-800">Possible duplicate supplier: {dupKeys.join(", ")}. Remove one before opening.</p>}
         <div className="mt-4"><ErrorBanner error={error} /></div>
-        <Button className="mt-4 w-full sm:w-auto" onClick={open} disabled={busy || selected.length === 0 || dupKeys.length > 0}>Freeze rules and generate {selected.length || ""} private invitation{selected.length === 1 ? "" : "s"}</Button>
+        <Button className="mt-4 w-full sm:w-auto" onClick={open} disabled={busy || selected.length === 0 || dupKeys.length > 0 || (tooLate && !(demoRound && allFictional))}>Freeze rules and create {selected.length || ""} private link{selected.length === 1 ? "" : "s"}</Button>
+        <p className="mt-2 text-xs text-slate-600">Quotient does not send anything. You share each private link with its supplier yourself.</p>
       </Card>
     </>
   );
 }
+
+/** Date and time typed in India Standard Time (UTC+5:30), independent of the browser's zone. */
+function istToDate(date: string, time: string): Date {
+  const [y, m, d] = date.split("-").map(Number);
+  const [hh, mm] = time.split(":").map(Number);
+  return new Date(Date.UTC(y!, (m ?? 1) - 1, d, hh, mm) - 330 * 60_000);
+}
+function istToday(offsetDays = 0): string {
+  return new Date(Date.now() + 330 * 60_000 + offsetDays * 86_400_000).toISOString().slice(0, 10);
+}
+function defaultDeadline(days = 3) { return { date: istToday(days), time: "18:00" }; }
 
 function QrCode({ text, label }: { text: string; label: string }) {
   const [src, setSrc] = useState<string | null>(null);
@@ -430,7 +455,7 @@ function ResultsPanel({ view, onChange }: { view: BuyerRfqView; onChange: () => 
             </tbody>
           </table>
         </div>
-        <p className="mt-3 text-xs text-slate-500">ThirdBid’s rules engine decides eligibility and the recommendation: the unique lowest delivered total among eligible quotes, with at least {view.policy.minEligibleSuppliers} eligible. Select a supplier name to see every revision.</p>
+        <p className="mt-3 text-xs text-slate-500">Quotient’s rules engine decides eligibility and the recommendation: the unique lowest delivered total among eligible quotes, with at least {view.policy.minEligibleSuppliers} eligible. Select a supplier name to see every revision.</p>
       </Card>
       {results.filter((r) => r.versions.length > 0 && (expanded === r.supplierId || r.versions.length > 1)).map((r) => (
         <Card key={r.supplierId} title={`${r.name}: revision history`}>

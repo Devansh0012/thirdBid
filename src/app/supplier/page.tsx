@@ -198,18 +198,18 @@ export default function SupplierPage() {
           {assist && !editing && shown && assist.revision === shown.revision && <AssistCard assist={assist} closed={closed} onApply={applyCounteroffer} />}
           {editing && !closed && (
             <Card title={latest ? `Revise your offer (creates revision ${baseRev + 1})` : "Submit your quotation"}
-              action={!latest && <select aria-label="Fill example offer" className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs" value="" onChange={(e) => e.target.value && setForm(EXAMPLES[e.target.value]!)}>
-                <option value="">Fill demo offer…</option><option value="A">Supplier A</option><option value="B">Supplier B</option><option value="C">Supplier C</option></select>}>
+              action={!latest && (view as { demo?: boolean } | null)?.demo === true && <select aria-label="Fill example offer" className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs" value="" onChange={(e) => e.target.value && setForm(EXAMPLES[e.target.value]!)}>
+                <option value="">Rehearsal: fill a fictional offer…</option><option value="A">Supplier A</option><option value="B">Supplier B</option><option value="C">Supplier C</option></select>}>
               <div className="space-y-4">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="All-inclusive unit price (₹)" hint="Includes tax and delivery.">
-                    <input inputMode="decimal" className={inputCls} value={form.unitPrice} onChange={(e) => set("unitPrice", e.target.value)} placeholder="104000" />
+                    <input inputMode="decimal" className={inputCls} value={form.unitPrice} onChange={(e) => set("unitPrice", e.target.value)} />
                   </Field>
                   <Field label="Arrival date" hint={`Required by ${formatDate(p.deliverByDate)}`}>
                     <input type="date" className={inputCls} value={form.arrivalDate} onChange={(e) => set("arrivalDate", e.target.value)} />
                   </Field>
                   <Field label="Advance payment (%)" hint={`Buyer allows up to ${p.maxAdvancePercent}%`} error={form.advancePercent !== "" && adv > p.maxAdvancePercent ? `Above the ${p.maxAdvancePercent}% limit. Your offer would be ineligible.` : null}>
-                    <input inputMode="numeric" className={inputCls} value={form.advancePercent} onChange={(e) => set("advancePercent", e.target.value)} placeholder="30" />
+                    <input inputMode="numeric" className={inputCls} value={form.advancePercent} onChange={(e) => set("advancePercent", e.target.value)} />
                   </Field>
                   <div className="rounded-xl bg-slate-50 p-3 text-sm">
                     <p className="text-xs text-slate-500">Calculated (server confirms)</p>
