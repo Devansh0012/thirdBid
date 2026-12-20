@@ -171,7 +171,10 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
   }, [corrections, response]); // eslint-disable-line react-hooks/exhaustive-deps
   const provenance = (k: PolicyKey): Provenance => corrections[k]?.source ?? review[k].status;
   const open = KEYS.filter(k => (review[k].status === "conflict" && !corrections[k]) || !valid(k, values[k]));
-  const resolved = KEYS.filter(k => !open.includes(k));
+  // Decisions are fixed per reading so a card never jumps lists while the buyer is typing in it.
+  const decisions = KEYS.filter(k => review[k].status === "conflict" || review[k].status === "unknown" || !valid(k, proposed(k)));
+  const resolved = KEYS.filter(k => !decisions.includes(k));
+  const openDecisions = decisions.filter(k => open.includes(k));
   const candidate = Object.fromEntries(KEYS.map(k => [k, values[k]])) as Policy;
   const check = PolicySchema.safeParse(candidate);
   const fingerprint = JSON.stringify({ text, title, candidate });
@@ -289,20 +292,21 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
               </div>
             )}
 
-            {open.length > 0 && (
+            {decisions.length > 0 && (
               <section aria-labelledby="decisions">
-                <h2 id="decisions" className="font-display text-xl font-semibold">Needs your decision <span className="num text-base font-normal text-slate-600">({open.length})</span></h2>
+                <h2 id="decisions" className="font-display text-xl font-semibold">Needs your decision <span className="num text-base font-normal text-slate-600">({openDecisions.length ? `${openDecisions.length} of ${decisions.length} left` : "all resolved"})</span></h2>
                 <ol className="mt-3 space-y-3">
-                  {open.map(k => {
+                  {decisions.map(k => {
+                    const done = !open.includes(k);
                     const r = review[k];
                     const def = defaults?.[k];
                     const offerDefault = r.status === "unknown" && def !== undefined && valid(k, def);
                     const raw = corrections[k]?.raw ?? toRaw(k, values[k]);
                     return (
-                      <li key={k} className={cx("rounded-lg border bg-white p-4", r.status === "conflict" ? "border-rose-300" : "border-amber-300")} onFocus={() => setActive(k)}>
+                      <li key={k} className={cx("rounded-lg border bg-white p-4", done ? "border-slate-200" : r.status === "conflict" ? "border-rose-300" : "border-amber-300")} onFocus={() => setActive(k)}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <p id={`field-${k}-label`} className="font-semibold">{r.question ?? response?.missingReasons?.[k] ?? QUESTIONS[k]}</p>
-                          <Tag p={r.status === "conflict" ? "conflict" : "unknown"} />
+                          {done ? <span className="inline-flex items-center gap-2"><span className="text-xs font-medium text-emerald-800">✓ Decided</span><Tag p={provenance(k)} /></span> : <Tag p={r.status === "conflict" ? "conflict" : "unknown"} />}
                         </div>
                         {r.sources.length > 0 && <p className="mt-1 text-sm text-slate-700">Your text says {r.sources.map((s, i) => <span key={i}>{i > 0 && (i === r.sources.length - 1 ? " and " : ", ")}“<mark className={r.status === "conflict" ? "conflict" : "evidence"}>{s.quote}</mark>”</span>)}.</p>}
                         <div className="mt-3 flex flex-wrap items-center gap-3">
