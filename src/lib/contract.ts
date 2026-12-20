@@ -336,13 +336,34 @@ export type IdentifyResponse = { match: { candidate: Candidate; confidence: numb
 // =====================================================================
 
 export type DataStatus = "LIVE" | "CACHED" | "DEMO";
-export type AiMeta = { model: string; generatedAt: string } | null; // null = deterministic fallback text (no model)
+export type PolicyKey = keyof Policy;
+/** UTF-16 offsets into the original input. text.slice(start, end) === quote. */
+export type SourceSpan = { quote: string; start: number; end: number };
+export type FieldReview = {
+  status: "stated" | "derived" | "unknown" | "conflict";
+  sources: SourceSpan[];
+  question?: string;
+};
+export type BudgetCalculation = { unitPaise: number; quantity: number; totalPaise: number };
+export type CommercialTermKind = "tax_basis" | "invoice_optional" | "invite_count" | "quote_deadline"
+  | "delivery_anchor" | "payment_terms" | "multi_item" | "instruction_ignored" | "other";
+export type CommercialTerm = {
+  term: string;
+  evidence: string;
+  kind?: CommercialTermKind;
+  sources?: SourceSpan[];
+  enforced: false;
+};
+export type AiMeta = { model: string; generatedAt: string; promptVersion?: string } | null; // null = deterministic fallback text (no model)
 
 /** ParseResponse is extended (all optional for backward compatibility). */
 export type ParseExtras = {
   category?: string;                                     // e.g. "IT hardware", "Office furniture", "Industrial packaging"
   specifications?: { name: string; value: string; evidence: string }[];
-  commercialTerms?: { term: string; evidence: string }[];
+  commercialTerms?: CommercialTerm[];
+  review?: Record<PolicyKey, FieldReview>;
+  calculation?: BudgetCalculation;
+  fallbackReason?: "not_configured" | "timeout" | "http_error" | "rate_limit" | "invalid_output" | "refused" | "error";
   missingReasons?: Partial<Record<keyof Policy, string>>; // why a field is needed
   ai?: AiMeta;
 };

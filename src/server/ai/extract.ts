@@ -121,7 +121,7 @@ export function toParseResponse(x: Extraction, text: string, today: string): Par
     method: "model",
     category: x.category.trim() || undefined,
     specifications: specs,
-    commercialTerms: x.commercialTerms.filter((t) => grounded(t.evidence)),
+    commercialTerms: x.commercialTerms.filter((t) => grounded(t.evidence)).map(t => ({ ...t, enforced: false })),
     missingReasons,
   };
 }
