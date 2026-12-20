@@ -7,3 +7,5 @@ data/*.db*
 .claude/settings.local.json
 supabase/.temp
 .demo-credentials.json
+.local-stack
+tests/e2e/artifacts

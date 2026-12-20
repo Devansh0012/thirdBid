@@ -9,7 +9,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate.mjs",
-    "db:seed": "node --env-file-if-exists=.env.local scripts/seed.mjs"
+    "db:seed": "node --env-file-if-exists=.env.local scripts/seed.mjs",
+    "eval:extract": "node scripts/eval-extract.mjs",
+    "stack:local": "node tests/e2e/local-stack.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
@@ -35,6 +37,7 @@
     "embedded-postgres": "^19.0.0-beta.20",
     "jiti": "^2.7.0",
     "postcss": "^8.5.35",
+    "puppeteer-core": "^26.3.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
