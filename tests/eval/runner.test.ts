@@ -1,0 +1,32 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+
+const cli = (args: string[]) => execFileSync(process.execPath, ["scripts/eval-extract.mjs", ...args], {
+  encoding: "utf8", stdio: "pipe", env: { PATH: process.env.PATH },
+});
+
+it("compares a fixed baseline at the same India date and preserves per-case JSON", () => {
+  const dir = mkdtempSync(join(tmpdir(), "eval-"));
+  try {
+    const cases = join(dir, "cases.json"), out = join(dir, "results.json");
+    writeFileSync(cases, JSON.stringify([
+      { id: "clock", text: "Deliver within 2 days", now: "2027-01-01T18:30:00Z", expected: { deliverByDate: "2027-01-04" } },
+      { id: "conflict", text: "Budget ₹2L or ₹3L", expected: {}, conflicts: ["maxTotalPaise"] },
+      { id: "miss", text: "Not enough detail", expected: { quantity: 2 } },
+    ]));
+    cli(["--cases", cases, "--out", out, "--baseline-ref", "92eaf735"]);
+    const result = JSON.parse(readFileSync(out, "utf8"));
+    expect(result.candidate[0].fields).toEqual(result.baseline[0].fields);
+    expect(result.candidate[0].fields.deliverByDate).toBe("2027-01-04");
+    expect(result.summary.baseline.unsupportedAutofills).toBe(1);
+    expect(result.summary.candidate).toMatchObject({ correct: 1, expected: 2, missed: 1, conflictsCaught: 1, conflictsExpected: 1 });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 15000);
+
+it("rejects unbounded live evaluation and refuses external cases in live mode", () => {
+  expect(() => cli(["--live"])).toThrow(/max-usd/);
+  expect(() => cli(["--live", "--max-usd", "0.5", "--cases", "/tmp/not-for-models.json"])).toThrow(/synthetic/);
+});
