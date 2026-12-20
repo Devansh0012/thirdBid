@@ -69,6 +69,8 @@ export function openRfq(id: string, buyer: Buyer, input: OpenRfqInput) {
     if (rfq.state !== "DRAFT") fail("RFQ_NOT_DRAFT","This RFQ has already opened.");
     checkPolicy(rfq.policy, now);
     const closesAt = new Date(now.getTime() + input.durationSeconds * 1000).toISOString();
+    if (rfq.policy.deliverByDate < todayIST(new Date(closesAt)))
+      fail("VALIDATION_FAILED", "Bidding would close after the delivery date. Shorten the bidding window or move the delivery date.");
     const seen = new Set<string>();
     const invitations: Invitation[] = [];
     for (const supplier of input.suppliers) {

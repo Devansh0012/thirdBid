@@ -543,3 +543,15 @@ it("Q2 cannot open with fewer invitations than required eligible suppliers", asy
   expect(await (await round.read()).json()).toMatchObject({ state: "DRAFT", invitedCount: 0 });
   expect((await round.start()).status).toBe(200);
 });
+
+it("F2.1 rejects bidding that closes on the next India date after delivery", async () => {
+  const round = await draft();
+  vi.setSystemTime(new Date("2026-12-29T18:29:15Z"));
+  const response = await round.start();
+  expect(response.status).toBe(422);
+  expect(await response.json()).toEqual({ error: {
+    code: "VALIDATION_FAILED",
+    message: "Bidding would close after the delivery date. Shorten the bidding window or move the delivery date.",
+  } });
+  expect(await (await round.read()).json()).toMatchObject({ state: "DRAFT", invitedCount: 0 });
+});
