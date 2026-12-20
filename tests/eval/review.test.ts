@@ -142,3 +142,25 @@ it("does not turn a masked command into an item or extra specification", async (
   } }));
   expect((await extractRequirements(text)).fields.itemDescription).toBe("chairs");
 });
+
+it.each(["warranty n/a", "warranty not applicable", "Manufacturer warranty: N/A", "Warranty is not applicable"])(
+  "preserves non-applicable warranty polarity in %s", async phrase => {
+    const text = "GST invoice optional, " + phrase;
+    setAiParserForTests(async () => ({ output_parsed: {
+      ...starters[8]!.model, requireWarranty: { value: true, evidence: phrase },
+    } }));
+    for (const result of [parseRequest(text), await extractRequirements(text)]) {
+      expect(result.fields).toEqual({ requireGstInvoice: false, requireWarranty: false });
+      expect(result.review?.requireWarranty.sources[0]?.quote).toBe(phrase);
+    }
+  },
+);
+
+it.each([
+  ["Want 1,000 units of A4 paper reams @ ₹245/ream", "A4 paper reams", 1000, 24500000],
+  ["3 units of office chairs for Pune, ₹500 per chair", "office chairs", 3, 150000],
+])("uses the product after units of in %s", (text, itemDescription, quantity, maxTotalPaise) => {
+  const r = parseRequest(text);
+  expect(r.fields).toMatchObject({ itemDescription, quantity, maxTotalPaise });
+  expect(r.evidence.itemDescription).toContain("units of " + itemDescription);
+});
