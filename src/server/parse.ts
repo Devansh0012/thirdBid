@@ -37,7 +37,7 @@ export function conflict(r: ParseResponse, key: PolicyKey, sources: SourceSpan[]
 }
 
 const cities = /\b(New Delhi|Bengaluru|Bangalore|Mumbai|Delhi|Chennai|Hyderabad|Pune|Kolkata|Gurugram|Gurgaon|Noida|Ahmedabad|Jaipur|Kochi|Surat|Indore|Lucknow|Nagpur|Coimbatore|Chandigarh|Mysuru|Vadodara|Navi Mumbai|Thane|Visakhapatnam)\b/gi;
-const items = /(?<![\d.,\w-])(\d+(?:,\d+)*|one|two|three|four|five|six|seven|eight|nine|ten)\s+((?:(?!(?:per|each|and|or|in|of|days?|months?|weeks?|eligible|invited|quotes?|suppliers?|vendors?)\b)[\w-]+[ \t]+){0,6}?(?:laptops?|notebooks?|monitors?|desktops?|phones?|tablets?|chairs?|units?|servers?|printers?|boxes|desks?|helmets?|routers?|projectors?|pumps?|fans?|keyboards?|bottles?|bags?|tables?|scanners?|cameras?|switches?|machines?|kits?|mice|mugs?|sheets?|cartons?|headsets?|toners?|chargers?|inverters?|batteries|panels?|cables?|uniforms?|lights?))\b/gi;
+const items = /(?<![\d.,\w-])(\d+(?:,\d+)*|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:units?\s+of\s+((?:[a-z][\w-]*)(?:[ \t]+(?!(?:for|at|to|with|and|or|by|in|each|per|budget|deliver\w*)\b)[a-z][\w-]*){0,6})|((?:(?!(?:per|each|and|or|in|of|days?|months?|weeks?|eligible|invited|quotes?|suppliers?|vendors?)\b)[\w-]+[ \t]+){0,6}?(?:laptops?|notebooks?|monitors?|desktops?|phones?|tablets?|chairs?|units?|servers?|printers?|boxes|desks?|helmets?|routers?|projectors?|pumps?|fans?|keyboards?|bottles?|bags?|tables?|scanners?|cameras?|switches?|machines?|kits?|mice|mugs?|sheets?|cartons?|headsets?|toners?|chargers?|inverters?|batteries|panels?|cables?|uniforms?|lights?)))\b/gi;
 const singular = (word: string) => word.toLowerCase().replace(/(x|ch|sh)es$/, "$1").replace(/ies$/, "y").replace(/s$/, "");
 const amounts = /(?:₹|\b(?:rs\.?|inr)\s*|\b(?:budget|cap|maximum|total)(?:\s+(?:of|is))?\s+)\s*(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|thousand|k|l)?\b/gi;
 
@@ -89,7 +89,7 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     const range = /\b\d+\s*(?:or|to|[-–])\s*$/i.exec(input.slice(0,s.start));
     if (range) conflict(r, "quantity", [span(range), s]);
     else put("quantity", number(m[1]!), s);
-    const name = m[2]!.trim().replace(/\s+/g, " ");
+    const name = (m[2] ?? m[3])!.trim().replace(/\s+/g, " ");
     const product = name.replace(/\s+(?:laptops?|notebooks?|units?)$/i, "");
     const screen = /\b(\d{2}(?:\.\d)?)[\s-]?(?:inch|in\b|")/i.exec(input);
     const ram = /\b(\d{1,3})\s?GB\s+(?:of\s+)?RAM\b/i.exec(input);
@@ -123,7 +123,7 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     const unit = !!suffix || /\b(?:per (?:unit|piece|item)|unit price|each)\s*(?:is|of|:|at)?\s*$/i.test(before);
     if (suffix) { s.end += suffix.length; s.quote = text.slice(s.start, s.end); }
     const scope = suffix.trim().match(/^(?:per\s+|\/\s*)([a-z]+)/i)?.[1]?.toLowerCase();
-    const itemUnit = singular(lines[0]?.[2]?.split(/\s+/).at(-1) ?? "");
+    const itemUnit = singular((lines[0]?.[2] ?? lines[0]?.[3])?.split(/\s+/).at(-1) ?? "");
     const mismatch = scope && !/^(?:unit|piece|pc|item|each|set)$/i.test(scope) &&
       singular(scope) !== itemUnit;
     const ambiguous = /^\s*(?:[-–]\s*\d|(?:to|or)\s+\d|million|billion|thousands|[.]\d)/i.test(after)
@@ -145,9 +145,9 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
   for (const m of input.matchAll(/\b(?:no|zero)\s+(?:advance|upfront)|(?<![.\d-])(\d+(?:\.\d+)?)\s*%\s*(?:advance|upfront)|\b(?:advance|upfront)(?:\s+payment)?(?:\s+(?:of|up to|max(?:imum)?|at most|capped at|is|not more than))*\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%/gi))
     put("maxAdvancePercent", Number(m[1] ?? m[2] ?? 0), span(m));
 
-  for (const m of input.matchAll(/\b(?:(?:do not require|not required|no|without|optional|require|mandatory)\s+(?:an?\s+)?)?(?:manufacturer(?:'s)?\s+)?(?:warranty|(?:GST\s+)?invoices?)\b(?:\s+(?:is\s+|are\s+)?(?:not required|not needed|not mandatory|optional|required|mandatory|needed))?/gi)) {
+  for (const m of input.matchAll(/\b(?:(?:do not require|not required|no|without|optional|require|mandatory)\s+(?:an?\s+)?)?(?:manufacturer(?:'s)?\s+)?(?:warranty|(?:GST\s+)?invoices?)\b(?:(?:\s*[:=-]\s*|\s+)(?:(?:is|are)\s+)?(?:not\s+(?:required|needed|mandatory|applicable)|n\s*\/\s*a|optional|required|mandatory|needed)\b)?/gi)) {
     const s = span(m);
-    const required = !/\b(no|without|not|optional)\b/i.test(s.quote);
+    const required = !/\b(no|without|not|optional|n\s*\/\s*a)\b/i.test(s.quote);
     if (/warranty/i.test(s.quote)) put("requireWarranty", required, s);
     else if (/GST/i.test(s.quote) || !required) {
       put("requireGstInvoice", required, s);
