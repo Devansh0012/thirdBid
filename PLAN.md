@@ -15,6 +15,13 @@ Public brand **Quotient**. Repository, auth identifiers, DB names, cookie names 
 | 98de07c | 1a65730 | Q1 failing tests + fixtures for the nine starter cases | Accepted (tests only, expected red until Q2) |
 | b2d284f | 08c7c8c | Q2 contract: `FieldReview`, `SourceSpan`, `CommercialTerm` kinds, `fallbackReason`, `promptVersion` | Accepted |
 | 6995d9b | c066b83 | Q2 server revalidation of policy at create/open (India date, invited ≥ required eligible) | Accepted; follow-up F2.1 requested (deadline after delivery date) |
+| 73e122c | ab92a7b | F2.1 reject bidding that closes after the delivery date | Accepted |
+| 14fc5e5 | c6d127c | Q2 rules reader: source spans, integer money, IST clock, typed terms, conflicts | Accepted |
+| e203eed | 0093785 | Q2 model output corroboration-only, fallback reasons, 8 s timeout, prompt `review-v1` | Accepted (trade-off below) |
+| 811b61e | (picked) | Q2 eval runner `npm run eval:extract` | Accepted |
+| 4124efc | 266aea1 | Q2 frozen candidate v1 | Accepted; failed locked gate (below) |
+| 45a440f, 33b51a3 | (picked) | F2.2 regression + fix: "warranty n/a" → not required; "units of X" | Accepted |
+| e883076 | (picked) | F2.3 generic item/quantity scanner; model may propose item+quantity only with one verbatim quote | Accepted |
 
 ## Tasks
 
@@ -22,9 +29,9 @@ Public brand **Quotient**. Repository, auth identifiers, DB names, cookie names 
 | --- | --- | --- | --- | --- |
 | P1 | gino | — | Before screenshots 390/1440, public site compared, full walk, honest-promise list, docs de-staled | DONE (see Phase 1 results) |
 | Q1 | sora | — | Trace + baseline counts per layer, contract proposal, default-leak findings, failing tests committed separately | DONE 05:20 |
-| Q2 | sora | Q1 contract | Extraction fixes, eval command (≥40 cases), frozen candidate; holdouts run by gino | IN PROGRESS |
-| U-review | gino | Q2 contract | Review page: source beside terms, unresolved first, calculations, one question per ambiguity, explicit default acceptance, stale-confirmation reset, retained corrections | TODO |
-| H1 | gino | — | ≥12 holdouts locked before tuning | DONE: 14 cases, outside both worktrees. sha256 spec `e385723f…11eda5`, runner file `055c94c1…4682c4` |
+| Q2 | sora | Q1 contract | Extraction fixes, eval command (≥40 cases), frozen candidate; holdouts run by gino | v1 candidate FAILED gate; F2.2–F2.4 in progress, v2 holdouts locked |
+| U-review | gino | Q2 contract | Review page: source beside terms, unresolved first, calculations, one question per ambiguity, explicit default acceptance, stale-confirmation reset, retained corrections | DONE: `node tests/e2e/review-check.mjs` 20/20 at 390 and 1440 |
+| H1 | gino | — | ≥12 holdouts locked before tuning | v1 DONE then SPENT: 14 cases, sha256 spec `e385723f…11eda5`, runner `055c94c1…4682c4`. v2 LOCKED 21 Dec: 12 cases, spec `ef92ea28…5df2f9b`, runner `b7ad37f5…d73a12` |
 | Q3 | sora | Q2 frozen | Demo/live separation, Crustdata states, order lifecycle | TODO |
 | U-design | gino | — | Homepage + review page, two compositions each, chosen one carried through the app | TODO |
 | Q4 | sora | Q3 | Tenant isolation, roles, invites, deadlines, races, TLS, CSRF, rate limits, logging | TODO |
@@ -57,6 +64,26 @@ Evidence: `tests/e2e/artifacts/before/*` (390 and 1440 px), `tests/e2e/artifacts
 | 14 | Everywhere | Brand still ThirdBid | Medium | gino |
 
 **What Quotient can honestly promise today.** Buyers write rules once; each invited supplier gets a private link, sees the same rules and deadline, and can revise before close; the server keeps prices out of buyer responses until close; the same rules engine checks every quote; an order needs a separate approver, and a repeat approval returns the same sandbox order. **Not yet:** reliable extraction of messy requests (items 2–6), real supplier outreach, legally effective orders, independent verification of sealed bids (application-level only), supplier vetting.
+
+
+## Phase 2 results — trustworthy review
+
+**Contract (agreed 05:12 IST, additive).** `ParseExtras.review: Record<PolicyKey, {status: stated|derived|unknown|conflict, sources: SourceSpan[], question?}>`, `calculation {unitPaise, quantity, totalPaise}`, `fallbackReason`, `CommercialTerm.kind` + `enforced: false`, `AiMeta.promptVersion`. Buyer corrections are a UI-only overlay (`buyer_edit` | `org_default`). Create remains `{title, policy}`; the server revalidates shape plus India-date and delivery-after-close rules.
+
+**Review page** (`src/components/request-review.tsx`, used by `/app/rfqs/new` and the public `/try` sample). The request text sits beside the terms on desktop and behind "Show original request" on phones. Unresolved decisions come first, one question each, and stay in place while the buyer types (an observed bug where a card jumped mid-keystroke turned "900000" into "9"; fixed and covered). Selecting a value highlights its source words. Derived budgets show `20 × ₹65,000 = ₹13,00,000` and follow quantity edits. Organisation defaults are offered only for unknown fields, one button each, and are labelled "Organisation default, accepted"; conflicts never take a default. Tri-state booleans: unknown is not "not required". Re-reading keeps buyer corrections and offers "Use it / Keep mine" where the new reading differs; stale responses are dropped by sequence number. Editing the text after confirming pauses confirmation; editing any value clears it. Drafts persist in `sessionStorage` keyed by user and organisation. Provider failure keeps the text and offers retry or manual entry.
+
+**Locked evaluation v1** (gino's scorer `tests/e2e/score-holdouts.mjs` over `npm run eval:extract -- --out`; offline rules path; no live model):
+
+| Variant | Stated values correct | Missed | Silently wrong | Critical silent errors | Ambiguities surfaced | Unsupported autofills |
+| --- | --- | --- | --- | --- | --- | --- |
+| Baseline 92eaf73 | 32/70 (45.7%) | 29 | 8 | 12 | 1/6 | 0 |
+| Candidate 4124efc | 50/70 (71.4%) | 18 | 2 | 1 | 6/6 | 0 |
+
+Errata: H10 expected ₹75,000 as 75,000,000 paise; corrected to 7,500,000 (gino's authoring error, found while scoring). Gate: **FAIL** (1 critical: "warranty n/a" read as required; coverage 71% < 95%). Regression added (F2.2). v1 is spent and was shared with sora as development data. Codex's 45 development cases: 36/50 → 50/50 (tuned set, not an estimate).
+
+**Trade-off (e203eed).** Model proposals for money, dates, percentages, declarations and eligibility are accepted only when the rules reader independently finds the same value. Safe against invented values, but the model cannot rescue phrasing the rules miss, so coverage equals the rules reader's coverage. F2.3 lets the model propose item + quantity together from one verbatim quote.
+
+**Live model quality: UNVERIFIED.** No OpenAI key exists in either worktree; the opt-in live comparison (`--live --max-usd`) was built but not run. It needs human approval of a model and a cost ceiling.
 
 ---
 
