@@ -339,7 +339,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
                         <div className="min-w-0">
                           <Control k={k} id={`field-${k}`} raw={raw} onChange={v => setRaw(k, v)} invalid={!valid(k, fromRaw(k, raw))} />
                           {showCalc && <p className="num mt-1 text-sm text-slate-800">{values.quantity as number} × {formatINR(calc.unitPaise)} = <b>{formatINR(values.maxTotalPaise as number)}</b></p>}
-                          {k === "maxTotalPaise" && valid(k, values[k]) && !showCalc && <p className="num mt-1 text-xs text-slate-600">{formatINR(values[k] as number)} including tax and delivery</p>}
+                          {k === "maxTotalPaise" && valid(k, values[k]) && <p className="num mt-1 text-xs text-slate-600">Quotes at or below {formatINR(values[k] as number)}, including tax and delivery, pass this rule.</p>}
                           {review[k].sources.length > 0 && provenance(k) !== "buyer_edit" && <p className="mt-1 truncate text-xs text-slate-600">Source: {review[k].sources.map(s => `“${s.quote}”`).join(" + ")}</p>}
                           {provenance(k) === "org_default" && <p className="mt-1 text-xs text-slate-600">Not in your text. You accepted your organisation’s default.</p>}
                           {proposals[k] !== undefined && (
