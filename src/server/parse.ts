@@ -38,6 +38,7 @@ export function conflict(r: ParseResponse, key: PolicyKey, sources: SourceSpan[]
 
 const cities = /\b(New Delhi|Bengaluru|Bangalore|Mumbai|Delhi|Chennai|Hyderabad|Pune|Kolkata|Gurugram|Gurgaon|Noida|Ahmedabad|Jaipur|Kochi|Surat|Indore|Lucknow|Nagpur|Coimbatore|Chandigarh|Mysuru|Vadodara|Navi Mumbai|Thane|Visakhapatnam)\b/gi;
 const items = /(?<![\d.,\w-])(\d+(?:,\d+)*|one|two|three|four|five|six|seven|eight|nine|ten)\s+((?:(?!(?:per|each|and|or|in|of|days?|months?|weeks?|eligible|invited|quotes?|suppliers?|vendors?)\b)[\w-]+[ \t]+){0,6}?(?:laptops?|notebooks?|monitors?|desktops?|phones?|tablets?|chairs?|units?|servers?|printers?|boxes|desks?|helmets?|routers?|projectors?|pumps?|fans?|keyboards?|bottles?|bags?|tables?|scanners?|cameras?|switches?|machines?|kits?|mice|mugs?|sheets?|cartons?|headsets?|toners?|chargers?|inverters?|batteries|panels?|cables?|uniforms?|lights?))\b/gi;
+const singular = (word: string) => word.toLowerCase().replace(/(x|ch|sh)es$/, "$1").replace(/ies$/, "y").replace(/s$/, "");
 const amounts = /(?:₹|\b(?:rs\.?|inr)\s*|\b(?:budget|cap|maximum|total)(?:\s+(?:of|is))?\s+)\s*(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|thousand|k|l)?\b/gi;
 
 export function parseRequest(text: string, now = new Date()): ParseResponse {
@@ -69,7 +70,14 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
       return " ".repeat(quote.length);
     });
 
-  const lines = Array.from(input.matchAll(items));
+  const lines = Array.from(input.matchAll(items)).filter(m =>
+    !/(?:₹|\b(?:rs\.?|inr))\s*$/i.test(input.slice(0,m.index)));
+  // A second counted item may be outside the noun vocabulary.
+  for (const m of input.matchAll(/(?:^|[+;\n,]|\band)\s*(\d+(?:,\d+)*)[ \t]+([a-z][\w-]*)/gi)) {
+    if (/^(?:eligible|qualifying|qualified|valid|compliant|quotes?|vendors?|suppliers?|bids?|days?|weeks?|months?|years?|gb|tb|inch|lakh|crore|lac|or)$/i.test(m[2]!)) continue;
+    if (lines.some(line => line.index < m.index + m[0].length && line.index + line[0].length > m.index + m[0].indexOf(m[1]!))) continue;
+    if (lines.length && /s$/i.test(m[2]!)) lines.push(m);
+  }
   if (lines.length > 1) {
     const sources = lines.map(span);
     for (const source of sources) note("multi_item", source);
@@ -78,7 +86,9 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
   } else if (lines[0]) {
     const m = lines[0];
     const s = span(m);
-    put("quantity", number(m[1]!), s);
+    const range = /\b\d+\s*(?:or|to|[-–])\s*$/i.exec(input.slice(0,s.start));
+    if (range) conflict(r, "quantity", [span(range), s]);
+    else put("quantity", number(m[1]!), s);
     const name = m[2]!.trim().replace(/\s+/g, " ");
     const product = name.replace(/\s+(?:laptops?|notebooks?|units?)$/i, "");
     const screen = /\b(\d{2}(?:\.\d)?)[\s-]?(?:inch|in\b|")/i.exec(input);
@@ -102,7 +112,8 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     const s = span(m);
     const after = input.slice(s.end);
     const before = input.slice(Math.max(0, s.start - 40), s.start);
-    if (!/₹|rs|inr/i.test(s.quote) && !m[2] && /^\s*(%|days?|vendors?|suppliers?|units?)/i.test(after)) continue;
+    if (!/₹|rs|inr/i.test(s.quote) && !m[2] &&
+      (/^\s*(%|days?|vendors?|suppliers?|units?)/i.test(after) || /^(?:maximum|total)\b/i.test(s.quote))) continue;
     if (/(?:deposit|shipping|freight|advance|fee|delivery charge|installation|discount)\s*(?:of|is|:)?\s*$/i.test(before)) {
       note("payment_terms", s);
       continue;
@@ -111,6 +122,18 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     const suffix = after.match(perUnit)?.[0] ?? "";
     const unit = !!suffix || /\b(?:per (?:unit|piece|item)|unit price|each)\s*(?:is|of|:|at)?\s*$/i.test(before);
     if (suffix) { s.end += suffix.length; s.quote = text.slice(s.start, s.end); }
+    const scope = suffix.trim().match(/^(?:per\s+|\/\s*)([a-z]+)/i)?.[1]?.toLowerCase();
+    const itemUnit = singular(lines[0]?.[2]?.split(/\s+/).at(-1) ?? "");
+    const mismatch = scope && !/^(?:unit|piece|pc|item|each|set)$/i.test(scope) &&
+      singular(scope) !== itemUnit;
+    const ambiguous = /^\s*(?:[-–]\s*\d|(?:to|or)\s+\d|million|billion|thousands|[.]\d)/i.test(after)
+      || /^\s*(?:plus|excluding|exclusive of|\+)\s*(?:\d+%\s*)?(?:gst|tax)/i.test(after.slice(suffix.length))
+      || (unit && /\b(?:whole order|in total|monthly|per month)\b/i.test(after.slice(0,35)));
+    if (mismatch || ambiguous) {
+      const end = s.end + (input.slice(s.end).match(/^[^;\n]{0,40}/)?.[0].length ?? 0);
+      conflict(r, "maxTotalPaise", [...review.maxTotalPaise.sources, { ...s, end, quote: text.slice(s.start,end) }]);
+      continue;
+    }
     const total = unit ? amount && fields.quantity && amount * fields.quantity : amount;
     put("maxTotalPaise", total, s, unit);
     if (unit && amount && fields.quantity && fields.maxTotalPaise !== undefined) {
@@ -122,7 +145,7 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
   for (const m of input.matchAll(/\b(?:no|zero)\s+(?:advance|upfront)|(?<![.\d-])(\d+(?:\.\d+)?)\s*%\s*(?:advance|upfront)|\b(?:advance|upfront)(?:\s+payment)?(?:\s+(?:of|up to|max(?:imum)?|at most|capped at|is|not more than))*\s*[:=]?\s*(\d+(?:\.\d+)?)\s*%/gi))
     put("maxAdvancePercent", Number(m[1] ?? m[2] ?? 0), span(m));
 
-  for (const m of input.matchAll(/\b(?:(?:no|without|optional|require|mandatory)\s+)?(?:manufacturer(?:'s)?\s+)?(?:warranty|(?:GST\s+)?invoices?)\b(?:\s+(?:is\s+|are\s+)?(?:not required|not needed|not mandatory|optional|required|mandatory|needed))?/gi)) {
+  for (const m of input.matchAll(/\b(?:(?:do not require|not required|no|without|optional|require|mandatory)\s+(?:an?\s+)?)?(?:manufacturer(?:'s)?\s+)?(?:warranty|(?:GST\s+)?invoices?)\b(?:\s+(?:is\s+|are\s+)?(?:not required|not needed|not mandatory|optional|required|mandatory|needed))?/gi)) {
     const s = span(m);
     const required = !/\b(no|without|not|optional)\b/i.test(s.quote);
     if (/warranty/i.test(s.quote)) put("requireWarranty", required, s);
@@ -134,7 +157,10 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
   for (const m of input.matchAll(/\b(?:invite|inviting|send to|shortlist|approach)\s+(?:at least\s+)?(?:\d+|\w+)\s+(?:suppliers?|vendors?|bidders?|companies)\b/gi))
     note("invite_count", span(m));
   for (const m of input.matchAll(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(eligible|qualified|qualifying|valid|compliant)\s+(?:suppliers?|vendors?|bids?|quotes?|quotations?|bidders?)\b/gi)) {
-    if (!/\binvite\s*$/i.test(input.slice(0,m.index))) put("minEligibleSuppliers", number(m[1]!), span(m));
+    const before = input.slice(0,m.index);
+    const range = /\b\d+\s*(?:or|to|[-–])\s*$/i.exec(before);
+    if (range) conflict(r, "minEligibleSuppliers", [span(range), span(m)]);
+    else if (!/\binvite\s*$/i.test(before)) put("minEligibleSuppliers", number(m[1]!), span(m));
   }
   for (const m of input.matchAll(/\b(?:including|excluding|inclusive of|exclusive of|plus|incl\.?|excl\.?)\s+(?:GST|tax(?:es)?)|\bGST[- ](?:included|excluded|inclusive|exclusive)|\+\s*GST/gi))
     note("tax_basis", span(m));
@@ -161,7 +187,7 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     put("deliverByDate", date >= today && !/^before/i.test(s.quote) ? date : undefined, s, !/\d{4}/.test(s.quote));
   }
 
-  const relative = /\b(?:within|in(?: the next)?)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(business|working)\s+)?(day|week|month)s?\b(?:\s+(?:of|after|from|following)\s+[^,.;\n]+)?/gi;
+  const relative = /\b(?:within|in(?: the next)?|deliver(?:y)?)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(business|working)\s+)?(day|week|month)s?\b(?:\s+(?:of|after|from|following)\s+[^,.;\n]+)?/gi;
   for (const m of dates.matchAll(relative)) {
     const source = span(m);
     if (m[2] || /\b(?:of|after|from|following)\b(?!\s+today\b)/i.test(source.quote)) {
@@ -181,10 +207,11 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
 
   // Unrecognised lines remain visible as advisory evidence.
   const covered = [...Object.values(review), ...r.commercialTerms!].flatMap(x => x.sources ?? []);
-  for (const m of input.matchAll(/[^;\n]+/g)) {
+  for (const m of input.matchAll(/(?:[^.;\n]|\.(?=\d))+/g)) {
     const s = span(m);
-    if (/[a-z0-9]/i.test(s.quote) && (!covered.some(x => x.start < s.end && x.end > s.start)
-      || /\b(installation|packaging|certification|training|insurance|maintenance)\b/i.test(s.quote))) note("other", s);
+    s.quote = text.slice(s.start, s.end);
+    if (/[\p{L}\d]/u.test(s.quote) && (!covered.some(x => x.start < s.end && x.end > s.start)
+      || /\b(installation|packaging|packing|certification|training|insurance|maintenance)\b/i.test(s.quote))) note("other", s);
   }
   for (const key of keys) if (fields[key] === undefined && !r.missing.includes(key)) r.missing.push(key);
   if (fields.quantity && fields.itemDescription) r.title = (fields.quantity + " × " + fields.itemDescription).slice(0,120);

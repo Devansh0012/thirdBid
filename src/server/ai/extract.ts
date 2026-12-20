@@ -82,8 +82,12 @@ export function toParseResponse(x: Extraction, text: string, today: string): Par
   const overlaps = (s: SourceSpan, k: keyof Policy) =>
     rules.review![k].sources.some(v => v.start < s.end && s.start < v.end);
   const supported = (v: string, quote: string) => v.trim() && normalize(quote).includes(normalize(v));
-  const specs = x.specifications.filter(s => source(text, s.evidence) &&
-    supported(s.name, s.evidence) && supported(s.value, s.evidence));
+  const specs = x.specifications.filter(s => {
+    const quote = source(text, s.evidence);
+    if (!quote || !supported(s.name, quote.quote) || !supported(s.value, quote.quote)) return false;
+    return !rules.commercialTerms?.some(t => t.kind === "instruction_ignored" &&
+      t.sources?.some(v => v.start < quote.end && quote.start < v.end));
+  });
   const item = x.item;
   if (item && source(text, item.evidence) && supported(item.name, item.evidence)
     && rules.fields.itemDescription && normalize(item.name) === normalize(rules.fields.itemDescription)) {

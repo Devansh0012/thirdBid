@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 
 const cli = (args: string[]) => execFileSync(process.execPath, ["scripts/eval-extract.mjs", ...args], {
-  encoding: "utf8", stdio: "pipe", env: { PATH: process.env.PATH },
+  encoding: "utf8", stdio: "pipe", env: { NODE_ENV: "test", PATH: process.env.PATH },
 });
 
 it("compares a fixed baseline at the same India date and preserves per-case JSON", () => {
