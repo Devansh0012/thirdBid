@@ -5,7 +5,6 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { posix } from "node:path";
 import { parseArgs } from "node:util";
 import { performance } from "node:perf_hooks";
-import ts from "typescript";
 import { z } from "zod";
 
 const require = createRequire(import.meta.url);
@@ -19,6 +18,7 @@ const readAt = (ref, path) => ref
 // Compile only the local extractor dependency tree. No checkout or changes to
 // either worktree. The old parser reads new Date() even with an injected now.
 function loadExtractor(ref) {
+  const ts = require("typescript"); // Do not load the compiler until CLI safety checks pass.
   let instant;
   class Clock extends Date {
     constructor(...args) { super(...(args.length ? args : [instant])); }

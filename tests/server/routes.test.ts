@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { GET as buyerDocument } from "@/app/api/orders/[poNumber]/route";
 import { GET as supplierDocument } from "@/app/api/supplier/order/route";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -725,4 +726,44 @@ it("Q4 bounds repeated redemption and stale writes per invitation without blocki
   for (let i=0; i<20; i++) expect((await stale()).status).toBe(409);
   await error(await stale(),429,"RATE_LIMITED");
   expect((await offer(b,0)).revision).toBe(1);
+});
+
+// Discover every App Router endpoint. New methods must also reject callers
+// without their credential, and org-scoped routes must reject a stale org.
+type Handler = (request: NextRequest, context: { params: Promise<Record<string,string>> }) => Promise<Response>;
+const endpoints = import.meta.glob<Record<string,Handler>>("../../src/app/api/**/route.ts", { eager: true });
+
+it("Q4 covers every API handler with signed-out, wrong-role and stale-org requests", async () => {
+  const context = { params: Promise.resolve({ id: randomUUID(), userId: users.manager, poNumber: "SANDBOX-PO-TEST" }) };
+  const identityRoutes = ["me","me/active-org","orgs","orgs/members/accept"];
+  let count = 0;
+  for (const [file, handlers] of Object.entries(endpoints)) {
+    const path = file.split("/api/")[1]!.replace("/route.ts", "");
+    for (const [method, handler] of Object.entries(handlers)) {
+      if (!["GET","POST","PUT","PATCH","DELETE"].includes(method)) continue;
+      const label = method + " " + path;
+      const postBody = path === "supplier/bids" ? { ...bid, expectedRevision: 0 }
+        : { orgId: org, name: "Sample", token: randomUUID() };
+      const run = (cookie: string) => handler(new NextRequest("http://localhost/api/"+path, {
+        headers: { cookie }, method, body: method === "GET" ? undefined : JSON.stringify(postBody),
+      }), context);
+      const publicToken = path === "invites/redeem";
+      const supplier = path.startsWith("supplier/");
+      const response = await run(supplier ? manager : "");
+      expect(response.status, label).toBe(publicToken ? 403 : 401);
+      expect(response.headers.get("Cache-Control"), label).toContain("no-store");
+      if (!publicToken && !supplier && !identityRoutes.includes(path)) {
+        expect((await run(manager+"; tb_org="+orbit)).status, label).toBe(409);
+        if (path.startsWith("orgs/members") || path === "audit" || label === "PUT orgs/policy"
+          || path.startsWith("approvals/")) {
+          expect((await run(manager)).status, label).toBe(403);
+        } else if (path.includes("/candidates") || path === "requests/parse" ||
+          (method === "POST" && path.startsWith("rfqs"))) {
+          expect((await run(finance)).status, label).toBe(403);
+        }
+      }
+      count++;
+    }
+  }
+  expect(count).toBeGreaterThanOrEqual(36);
 });
