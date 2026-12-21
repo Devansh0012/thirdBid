@@ -96,7 +96,11 @@ async function draft() {
   const { id } = await created.json();
   const context = { params: Promise.resolve({ id }) };
   return { buyer, context, id, read: () => view(request(buyer), context),
-    start: (entries = suppliers) => open(request(buyer, { durationSeconds: 45, suppliers: entries }), context),
+    start: (entries = suppliers) => {
+      const deadline = entries.every(s => s.source === "fictional")
+        ? { durationSeconds: 45 } : { closesAt: new Date(Date.now()+120_000).toISOString() };
+      return open(request(buyer, { ...deadline, suppliers: entries }), context);
+    },
     order: (bidVersionId: string) => recommend(request(buyer, { bidVersionId }), context) };
 }
 
@@ -551,6 +555,62 @@ it("Q2 cannot open with fewer invitations than required eligible suppliers", asy
   await error(await round.start(suppliers.slice(0, 2)), 422, "VALIDATION_FAILED");
   expect(await (await round.read()).json()).toMatchObject({ state: "DRAFT", invitedCount: 0 });
   expect((await round.start()).status).toBe(200);
+});
+
+const manualSuppliers = suppliers.map(s => ({...s, source:"manual"}));
+
+it("C5.2 stores the exact offset deadline on the RFQ and all invitations despite time spent in transit", async () => {
+  const round = await draft();
+  const req = request(manager, {suppliers:manualSuppliers, closesAt:"2026-12-24T18:00:00+05:30"});
+  vi.setSystemTime(Date.now()+13_000);
+  const response = await open(req, round.context);
+  expect(response.status).toBe(200);
+  const closesAt = "2026-12-24T12:30:00.000Z";
+  expect(await response.json()).toMatchObject({closesAt});
+  expect(await (await round.read()).json()).toMatchObject({state:"OPEN",closesAt});
+  const rows = await db().query<{expires_at:Date}>("SELECT expires_at FROM supplier_invitations WHERE request_id=$1",[round.id]);
+  expect(rows.map(r => r.expires_at.toISOString())).toEqual([closesAt,closesAt,closesAt]);
+});
+
+it.each([60_000, 604_800_000])("C5.2 accepts the inclusive server deadline boundary +%i ms", async delta => {
+  const {context} = await draft();
+  const closesAt = new Date(Date.now()+delta).toISOString();
+  const response = await open(request(manager,{suppliers:manualSuppliers,closesAt}),context);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({closesAt});
+});
+
+it("C5.2 rejects missing, ambiguous, unzoned, invalid and out-of-window deadlines before issuing links", async () => {
+  const round = await draft();
+  for (const deadline of [
+    {}, {durationSeconds:120, closesAt:"2026-12-24T18:00:00+05:30"},
+    ...["2026-12-24T18:00:00", "2026-12-24T18:00:00+99:00", "2026-12-32T10:00:00Z",
+      "2026-12-19T07:59:59Z","2026-12-19T08:00:59.999Z","2026-12-26T08:00:00.001Z",
+      "2026-12-26T08:00:00.0001Z"].map(closesAt => ({closesAt})),
+  ]) await error(await open(request(manager,{suppliers,...deadline}),round.context),422,"VALIDATION_FAILED");
+  expect(await (await round.read()).json()).toMatchObject({state:"DRAFT",invitedCount:0});
+});
+
+it("C5.2 limits relative deadlines to all-fictional rehearsals in demo mode", async () => {
+  const round = await draft();
+  const run = (entries = suppliers) => open(request(manager,{suppliers:entries,durationSeconds:120}),round.context);
+  await error(await run(manualSuppliers),422,"VALIDATION_FAILED");
+  await error(await run([manualSuppliers[0]!,...suppliers.slice(1)]),422,"VALIDATION_FAILED");
+  vi.stubEnv("QUOTIENT_DEMO_MODE","");
+  await error(await run(),422,"VALIDATION_FAILED");
+  vi.stubEnv("QUOTIENT_DEMO_MODE","1");
+  expect(await (await run()).json()).toMatchObject({closesAt:"2026-12-19T08:02:00.000Z"});
+});
+
+it("C5.2 compares the absolute close instant to inclusive delivery in India", async () => {
+  vi.setSystemTime(new Date("2026-12-29T18:10:00Z"));
+  const round = await draft();
+  const run = (closesAt:string) => open(request(manager,{suppliers:manualSuppliers,closesAt}),round.context);
+  const late = await run("2026-12-29T18:30:00Z");
+  expect(late.status).toBe(422);
+  expect(await late.json()).toEqual({error:{code:"VALIDATION_FAILED",
+    message:"Bidding would close after the delivery date. Shorten the bidding window or move the delivery date."}});
+  expect((await run("2026-12-29T23:59+05:30")).status).toBe(200);
 });
 
 it("F2.1 rejects bidding that closes on the next India date after delivery", async () => {

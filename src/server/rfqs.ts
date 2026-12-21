@@ -69,11 +69,22 @@ export function openRfq(id: string, buyer: Buyer, input: OpenRfqInput) {
     const rfq = await round(sql,id,orgId,now);
     if (rfq.state !== "DRAFT") fail("RFQ_NOT_DRAFT","This RFQ has already opened.");
     checkPolicy(rfq.policy, now);
-    const closesAt = new Date(now.getTime() + input.durationSeconds * 1000).toISOString();
-    if (rfq.policy.deliverByDate < todayIST(new Date(closesAt)))
-      fail("VALIDATION_FAILED", "Bidding would close after the delivery date. Shorten the bidding window or move the delivery date.");
-    const seen = new Set<string>();
     const fictional = input.suppliers.every(s => s.source === "fictional");
+    let deadline: Date;
+    if (input.closesAt !== undefined) {
+      deadline = new Date(input.closesAt);
+      const remaining = deadline.getTime() - now.getTime();
+      if (!Number.isFinite(remaining) || remaining < 60_000 || remaining > 7 * 86_400_000)
+        fail("VALIDATION_FAILED", "Choose a bidding deadline between one minute and seven days from now.");
+    } else {
+      if (!fictional || !demoMode())
+        fail("VALIDATION_FAILED", "Choose a closing date and time. Relative deadlines are for fictional rehearsals only.");
+      deadline = new Date(now.getTime() + input.durationSeconds * 1000);
+    }
+    if (rfq.policy.deliverByDate < todayIST(deadline))
+      fail("VALIDATION_FAILED", "Bidding would close after the delivery date. Shorten the bidding window or move the delivery date.");
+    const closesAt = deadline.toISOString();
+    const seen = new Set<string>();
     const invitations: Invitation[] = [];
     for (const supplier of input.suppliers) {
       const name = supplier.name.trim().replace(/\s+/g, " ");

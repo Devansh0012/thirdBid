@@ -46,10 +46,17 @@ export const SupplierInputSchema = z.object({
 });
 export type SupplierInput = z.infer<typeof SupplierInputSchema>;
 
-export const OpenRfqSchema = z.object({
-  suppliers: z.array(SupplierInputSchema).min(1).max(20),
-  durationSeconds: z.number().int().min(15).max(7 * 24 * 3600),
-});
+// Calendar deadlines preserve the selected instant. Reject fractional seconds
+// that JS Date would silently truncate. Relative windows are for rehearsals only.
+const closingInstant = z.union([
+  z.iso.datetime({ offset: true, precision: -1 }),
+  z.iso.datetime({ offset: true }).refine(s => !/\.\d{3}\d*[1-9]/.test(s)),
+]);
+const suppliers = z.array(SupplierInputSchema).min(1).max(20);
+export const OpenRfqSchema = z.union([
+  z.object({ suppliers, closesAt: closingInstant, durationSeconds: z.never().optional() }),
+  z.object({ suppliers, durationSeconds: z.number().int().min(15).max(7 * 24 * 3600), closesAt: z.never().optional() }),
+]);
 export type OpenRfqInput = z.infer<typeof OpenRfqSchema>;
 
 export type Candidate = SupplierInput & { reasons: string[] };
