@@ -133,9 +133,10 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
   async function open() {
     setBusy(true); setError(null);
     try {
-      const seconds = demoRound && allFictional ? 120 : Math.floor((istToDate(deadline.date, deadline.time).getTime() - Date.now()) / 1000);
-      if (!(seconds >= 15)) throw new Error("Choose a deadline in the future.");
-      const r = await api.openRfq(view.id, { suppliers: selected, durationSeconds: seconds });
+      // Calendar deadlines go to the server as the exact IST instant; the server checks them against its own clock.
+      const r = await api.openRfq(view.id, demoRound && allFictional
+        ? { suppliers: selected, durationSeconds: 120 }
+        : { suppliers: selected, closesAt: `${deadline.date}T${deadline.time}:00+05:30` });
       onOpened(r.invitations);
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }

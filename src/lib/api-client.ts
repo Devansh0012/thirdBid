@@ -28,7 +28,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   try { body = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
   if (!res.ok) {
     const err = (body as ApiError | null)?.error;
-    if (err && SESSION_CHANGED.has(String(err.code)) && typeof window !== "undefined") {
+    // Reload at most once per tab visit, so a missing header can never become a reload loop.
+    if (err && SESSION_CHANGED.has(String(err.code)) && typeof window !== "undefined" && !window.location.search.includes("changed=")) {
       // Never show one tenant's data under another's heading: start this tab again from the dashboard.
       window.location.assign(`/app?changed=${String(err.code) === "ORG_CHANGED" ? "org" : "session"}`);
     }

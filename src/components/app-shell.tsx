@@ -165,6 +165,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const refresh = useCallback(() => {
     api.me().then((m) => {
       if (!m.memberships.length || !m.activeOrgId) { router.replace("/onboarding"); return; }
+      // Set before children render: their effects run before this component's, and every call needs the headers.
+      setShownSession({ userId: m.user.id, orgId: m.activeOrgId });
       setMe(m);
     }).catch((e) => {
       if (e instanceof ApiRequestError && e.status === 401) router.replace(`/sign-in?next=${encodeURIComponent(pathname)}`);
@@ -174,7 +176,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => { refresh(); }, [refresh]);
   // Bind API calls to the user and organisation this tab shows, and follow changes made in other tabs.
   useEffect(() => {
-    setShownSession(me && me.activeOrgId ? { userId: me.user.id, orgId: me.activeOrgId } : null);
     let channel: BroadcastChannel | null = null;
     try {
       channel = new BroadcastChannel("quotient-session");
