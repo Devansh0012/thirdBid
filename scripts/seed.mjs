@@ -17,10 +17,10 @@ if (!env.NEXT_PUBLIC_SUPABASE_URL || !SECRET || !env.DATABASE_URL) {
 const jiti = createJiti(import.meta.url,{alias:{"@":fileURLToPath(new URL("../src",import.meta.url))}});
 const { accounts, seedFixtures, checkSeedTargets } = await jiti.import("./fixtures.ts");
 checkSeedTargets(env);
-const { postgres } = await jiti.import("../src/server/db.ts");
+const { postgres, postgresConfig } = await jiti.import("../src/server/db.ts");
 const { auth: { admin } } = createClient(env.NEXT_PUBLIC_SUPABASE_URL,SECRET,
   {auth:{persistSession:false,autoRefreshToken:false}});
-const pool = new pg.Pool({connectionString:env.DATABASE_URL,max:1,ssl:/supabase\.(com|co)/.test(env.DATABASE_URL)?{rejectUnauthorized:true}:undefined});
+const pool = new pg.Pool({ ...postgresConfig(env.DATABASE_URL), max: 1 });
 try {
   await pool.query("SELECT id FROM procurement_requests LIMIT 0");
   const existing = new Map();

@@ -144,3 +144,18 @@ it("Q3 seed requires matching explicit remote references for both services", asy
     expect(() => checkSeedTargets(e)).toThrow(/Demo seed requires/);
   }
 });
+
+it("Q4 applies verified TLS to remote pg clients and blocks URL overrides", async () => {
+  const { postgresConfig } = await import("@/server/db");
+  const server = "postgresql://db.sample.supabase.co/postgres";
+  expect(postgresConfig("postgresql://127.0.0.1:5432/postgres", "")).not.toHaveProperty("ssl");
+  for (const url of [server, server+"?sslmode=verify-full", "postgresql://db.example.org/app"]) {
+    const config = postgresConfig(url, "");
+    expect(config.ssl).toMatchObject({ rejectUnauthorized: true });
+    expect(config.connectionString).not.toContain("sslmode");
+  }
+  for (const option of ["sslmode=disable", "sslmode=require", "sslmode=no-verify", "ssl=false", "sslrootcert=local",
+    "host=localhost", "sslmode=verify-full&sslmode=disable"]) {
+    expect(() => postgresConfig(server+"?"+option,"")).toThrow(/PostgreSQL/);
+  }
+});

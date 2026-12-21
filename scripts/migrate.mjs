@@ -1,9 +1,11 @@
 import { readFile, readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import pg from "pg";
+import { createJiti } from "jiti";
 
 if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL for db:migrate");
-const client = new pg.Client({ connectionString: process.env.DATABASE_URL, ssl: /supabase\.(com|co)/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : undefined });
+const { postgresConfig } = await createJiti(import.meta.url).import("../src/server/db.ts");
+const client = new pg.Client(postgresConfig(process.env.DATABASE_URL));
 const folder = new URL("../supabase/migrations/", import.meta.url);
 try {
   await client.connect();

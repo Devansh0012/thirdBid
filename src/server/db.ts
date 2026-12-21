@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Pool, type PoolClient } from "pg";
 import { createHash, randomBytes } from "node:crypto";
 
@@ -35,6 +36,24 @@ export function postgres(pool: Pool): Db {
   };
 }
 
+/** pg URL TLS parameters can replace the supplied ssl object. Handle them here. */
+export function postgresConfig(raw: string, rootCert = process.env.PGSSLROOTCERT) {
+  const invalid = new Error("Invalid PostgreSQL URL or insecure connection options.");
+  let uri: URL;
+  try { uri = new URL(raw); } catch { throw invalid; }
+  if (!["postgres:", "postgresql:"].includes(uri.protocol) || !uri.hostname) throw invalid;
+  for (const [key, value] of uri.searchParams) {
+    if (key === "sslmode" && value === "verify-full") continue;
+    if (/^(ssl|host|connectionstring|service)/i.test(key)) throw invalid;
+  }
+  const verify = uri.searchParams.has("sslmode");
+  uri.searchParams.delete("sslmode");
+  const connectionString = uri.href;
+  if (!verify && ["127.0.0.1", "localhost", "[::1]"].includes(uri.hostname)) return { connectionString };
+  const ca = rootCert ? readFileSync(rootCert, "utf8") : undefined;
+  return { connectionString, ssl: { rejectUnauthorized: true, ca } };
+}
+
 let instance: Db | undefined;
 export function setTestDb(value: Db) {
   if (process.env.NODE_ENV !== "test") throw new Error("Test only");
@@ -43,7 +62,10 @@ export function setTestDb(value: Db) {
 export function db(): Db {
   if (!instance) {
     if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL missing");
-    instance = postgres(new Pool({ connectionString: process.env.DATABASE_URL, max: 5, min: 1, idleTimeoutMillis: 90000, connectionTimeoutMillis: 8000, ssl: /supabase\.(com|co)/.test(process.env.DATABASE_URL) ? { rejectUnauthorized: false } : undefined }));
+    const pool = new Pool({ ...postgresConfig(process.env.DATABASE_URL), max: 5, min: 1,
+      idleTimeoutMillis: 90000, connectionTimeoutMillis: 8000 });
+    pool.on("error", () => console.error("Idle PostgreSQL connection lost"));
+    instance = postgres(pool);
   }
   return instance;
 }
