@@ -1,16 +1,13 @@
 # Operations and pilot readiness
 
-Status as of 21 Dec 2026 (branch `pilot/experience`). Each control is marked **Verified** (observed locally, with evidence in [PLAN.md](../PLAN.md)), **Partial**, or **Open** (not verified, so it blocks the release level named in PLAN.md). Nothing here has been checked against the deployed site or the shared Supabase project.
+Status as of 21 Dec 2026 (cycle 2, branch `cycle2/experience`). Each control is marked **Verified** (observed locally, with evidence in [PLAN.md](../PLAN.md)), **Partial**, or **Open** (not verified, so it blocks the release level named in PLAN.md). Nothing here has been checked against the deployed site or the shared Supabase project.
 
 ## Data sent to third parties
 
 | Provider | Trigger | Data sent | Data not sent | Retention controls |
 | --- | --- | --- | --- | --- |
-| OpenAI (Responses API, `store: false`) | Buyer presses **Read request** | The buyer's request text exactly as typed | Org name, user identity, supplier data | `store: false`. OpenAI's own abuse-monitoring retention still applies under the account's terms: **Open** (needs the account's data-processing terms). |
-| OpenAI | Supplier discovery | Item description, category, delivery city; Crustdata company name, description (600 chars), industry, specialities, location | Prices, policy limits | Same |
-| OpenAI | RFQ document | Title, item, delivery city, warranty and invoice flags | Budget, prices | Same |
-| OpenAI | Insights after close (buyer and approver) | Policy limits, the decision, **every supplier's name and every revision's total, advance, arrival date and failed rules** | Nothing before close | Same. **Needs the pilot customer's privacy sign-off** because supplier pricing leaves Quotient, even though only after close. Can be disabled by leaving `OPENAI_API_KEY` unset (deterministic summary is shown). |
-| OpenAI | Supplier assist | That supplier's own revision, the buyer's published limits, computed suggestions | Other suppliers | Same |
+| OpenAI (Responses API, `store: false`) | Buyer presses **Read request**, only when `QUOTIENT_AI_PROCESSING` is `synthetic` (demo/staging) or `customer` (production with dated owner approval) | The buyer's request text exactly as typed, plus fixed instructions and schema | Org name, user identity, supplier names, quotes, prices, documents | `store: false`. Spend capped by the app ledger ($25 per UTC month) and, for evaluation, a $10 cumulative ledger. OpenAI abuse-monitoring retention per account terms: **Open** |
+| OpenAI | Discovery, RFQ document, post-close summary, supplier assistance | **Nothing.** Since cycle 2 (eac358d) these are deterministic | Everything | — |
 | Crustdata | Supplier discovery, Identify, Enrich | Search query built from item and city; a company domain or name the buyer typed | Prices, buyer identity, policy | Responses cached in `provider_cache`; searches stored in `supplier_searches` per request. Cost cap per call: **Open** (no spend ceiling is enforced in code). |
 | Supabase | Every request | Account emails, names, all application data | — | Hosted in the Supabase project region (Sydney, `aws-1-ap-southeast-2`). Data-residency acceptability for an Indian customer: **Open**. |
 
