@@ -110,8 +110,14 @@ try {
     const a = JSON.parse(a1.text);
     check(`${label}: A at 100% advance is ineligible with the 30% finding`, a1.status === 201 && a.eligibility === "INELIGIBLE" && a.findings.some(f => f.rule === "ADVANCE" && f.status === "FAIL"), a.eligibility);
     check(`${label}: B and C accepted`, b1.status === 201 && c1.status === 201);
-    const reuse = await supplier(r.links[1], label, "B-again").catch(() => null);
-    if (reuse) { const t = await reuse.page.evaluate(() => document.body.innerText); check(`${label}: reused invitation link does not open B's session`, !t.includes(`Birch Hardware ${label} ${RUN}`) || /already|used|expired/i.test(t), t.slice(0, 120)); await reuse.ctx.close(); }
+    const rctx = await browser.createBrowserContext();
+    const rp = await rctx.newPage();
+    await rp.goto(r.links[1], { waitUntil: "networkidle0" });
+    await sleep(2500);
+    const reused = await rp.evaluate(() => ({ path: location.pathname, text: document.body.innerText }));
+    const view = await api(rp, "/api/supplier/rfq");
+    check(`${label}: reused invitation link opens no supplier session`, reused.path !== "/supplier" && view.status === 401 && /already opened|used|expired|invalid|no longer/i.test(reused.text), `${reused.path} · api ${view.status} · ${reused.text.replace(/\s+/g, " ").slice(0, 100)}`);
+    await rctx.close();
   }
 
   // Supplier A revises through the mobile UI in the ORDER round.
