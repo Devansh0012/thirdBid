@@ -39,7 +39,11 @@
 | 21 Dec | Diagnosis: dev case 1, 8 s and 30 s timeouts | gpt-5.4-mini | 2 | OK 7.93 s and 4.18 s; 1223 in / 782 and 656 out | 0.0091 | ≈ 0.0091 |
 | 21 Dec | v3 mode C (frozen c8f1a2f), 32 cases | gpt-5.4-mini | 32 | 0 provider failures; median 3.3 s, p95 5.5 s; **result invalid** (see F6.3) | 0.1226 | not reported by runner |
 | 21 Dec | Diagnosis: raw output for one v3 case | gpt-5.4-mini | 1 | All nine fields correct; evidence wrapped in quotation marks | 0.0046 | ≈ 0.0046 |
-| | **Cumulative** | | 39 | | **0.158 of 10.00** | |
+| 21 Dec | v3 mode C, prompt review-v4 (after F6.3) | gpt-5.4-mini | 32 | 0 failures; median 3.4 s, p95 5.1 s; unverifiable evidence 3/255 | 0.1206 | not reported (cache details) |
+| 21 Dec | v3 mode D, review-v4 | gpt-5.4 | 32 | 0 failures; median 6.8 s, p95 9.4 s; unverifiable 0/249 | 0.4590 | not reported |
+| 21 Dec | v3 mode E (hybrid), review-v4 | gpt-5.4-mini | 32 | 0 failures; median 3.1 s, p95 4.8 s | 0.1119 | not reported |
+| 21 Dec | Dev recordings, mode C: development.json (45) and cycle2.json (61) | gpt-5.4-mini | 106 | 0 failures; median 2.7–3.0 s | 0.3628 | not reported |
+| | **Cumulative** | | 241 | | **1.212 of 10.00** | |
 
 Finding F6.3 (blocker): the model wraps evidence in quotation marks, so the verbatim-evidence check discarded almost every model value (mode C 10/122). The C run is invalid and not reported as model quality. Fix assigned to sora (strip one balanced wrapper or added terminal mark, then exact match; count evidence rejections). B re-run on v3 after C6.5 tuning (second use of v3): 113/157 (72.0%), critical silent 1, ambiguities 16/18.
 
@@ -53,9 +57,12 @@ Scorer `tests/e2e/score-holdouts.mjs` (strict: contains/anyOf as pre-registered,
 | --- | --- | --- | --- | --- | --- | --- |
 | A — RC 7e39e16 rules | 106/157 (67.5%) | 43 | 8 | 4 | 14/18 | 8/32 |
 | B — c9994af rules | 112/157 (71.3%) | 36 | 9 | 1 | 16/18 (+1 acceptable fill) | 9/32 |
-| C — gpt-5.4-mini alone | not run (key) | | | | | |
-| D — gpt-5.4 alone | not run (key) | | | | | |
-| E — hybrid | not run (key) | | | | | |
+| B — c8f1a2f rules after C6.5 (2nd use) | 113/157 (72.0%) | 37 | 7 | 1 | 16/18 (+1 acceptable fill) | — |
+| C — gpt-5.4-mini alone, review-v4 (3rd use) | 155/157 (98.7%) | 2 | 0 | 11 | 6/18 (+1) | — |
+| D — gpt-5.4 alone, review-v4 (3rd use) | 152/157 (96.8%) | 5 | 0 | 8 | 8/18 (+2) | — |
+| E — hybrid gpt-5.4-mini, review-v4 (3rd use) | 113/157 (72.0%) | 37 | 7 | 1 | 16/18 (+1) | — |
+
+Reading: the model reads stated values far better than the rules (98.7% vs 72.0%) but surfaces few ambiguities; the rules surface ambiguities but miss values. E as frozen discards verified model values because acceptance requires a deterministic re-parse of the quote to agree, so E equals B. **gpt-5.4-mini beats gpt-5.4 on accuracy, latency (3.4 s vs 6.8 s median) and cost (~3.8× cheaper)**; it is the application model. Next: E-v5 (model reads, rules detect conflicts and safety scopes, light grounding of each model value) designed only on recorded development outputs replayed offline, then a final estimate on a fresh v4 holdout set. v3 is retired from tuning decisions after three uses.
 
 Gate (≥95% stated, 0 critical silent, all critical ambiguities): **A FAIL, B FAIL.** Dev-set 203/203 for B against 71.3% on locked cases shows the tuned set does not represent real phrasing; C6.5 adds a fresh independent dev batch with a blind estimate before tuning. Scorer-strictness note (counts unchanged): one B item description names the product model without the word the pre-registered check looks for; counted wrong as pre-registered.
 
