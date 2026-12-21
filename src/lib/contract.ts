@@ -286,7 +286,7 @@ export type PurchaseOrderV2 = PurchaseOrder & { status: PurchaseOrderStatus; ack
 
 /** BuyerRfqView in v2 additionally carries approval + v2 order. */
 export type BuyerRfqViewV2 = Omit<BuyerRfqView, "order"> & { approval: Approval | null; order: PurchaseOrderV2 | null; createdBy: { userId: string; email: string } };
-export type SupplierRfqViewV2 = Omit<SupplierRfqView, "order"> & { order: PurchaseOrderV2 | null };
+export type SupplierRfqViewV2 = Omit<SupplierRfqView, "order"> & { demo?: boolean; order: PurchaseOrderV2 | null };
 
 // ---------- Notifications + audit ----------
 export type NotificationKind =
@@ -335,7 +335,7 @@ export type IdentifyResponse = { match: { candidate: Candidate; confidence: numb
 // AI output is always advisory. Eligibility, money and winner selection stay in code.
 // =====================================================================
 
-export type DataStatus = "LIVE" | "CACHED" | "DEMO";
+export type DataStatus = "LIVE" | "CACHED" | "DEMO" | "UNAVAILABLE" | "EMPTY" | "NOT_CONFIGURED";
 export type PolicyKey = keyof Policy;
 /** UTF-16 offsets into the original input. text.slice(start, end) === quote. */
 export type SourceSpan = { quote: string; start: number; end: number };
@@ -385,6 +385,8 @@ export type CandidateV3 = Candidate & {
 
 /** GET /api/rfqs/:id/candidates[?refresh=1] (rfq.write). Persisted per request. */
 export type CandidatesResponseV3 = {
+  retryable?: boolean;
+  cacheAgeSeconds?: number;
   status: DataStatus;
   label: string;
   fetchedAt: string;
