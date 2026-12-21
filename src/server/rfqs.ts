@@ -1,3 +1,4 @@
+import { demoMode } from "./crustdata";
 import type { CreateRfqInput, Invitation, OpenRfqInput, Policy, RfqSummary } from "@/lib/contract";
 import { db, digest, token, type Sql } from "./db";
 import type { Buyer } from "./buyer";
@@ -72,6 +73,7 @@ export function openRfq(id: string, buyer: Buyer, input: OpenRfqInput) {
     if (rfq.policy.deliverByDate < todayIST(new Date(closesAt)))
       fail("VALIDATION_FAILED", "Bidding would close after the delivery date. Shorten the bidding window or move the delivery date.");
     const seen = new Set<string>();
+    const fictional = input.suppliers.every(s => s.source === "fictional");
     const invitations: Invitation[] = [];
     for (const supplier of input.suppliers) {
       const name = supplier.name.trim().replace(/\s+/g, " ");
@@ -84,9 +86,11 @@ export function openRfq(id: string, buyer: Buyer, input: OpenRfqInput) {
         if (seen.has(identity)) fail("DUPLICATE_SUPPLIER", "Resolve duplicate supplier identities before opening.");
         seen.add(identity);
       }
-      const [row] = await sql.query<{id:string}>(`INSERT INTO suppliers(org_id,name,domain,norm_key,crustdata_id,source)
+      const [row] = await sql.query<{id:string;source:string}>(`INSERT INTO suppliers(org_id,name,domain,norm_key,crustdata_id,source)
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(org_id,norm_key) DO UPDATE SET norm_key=excluded.norm_key
-        RETURNING id`, [orgId,name,domain,domain ? "domain:" + domain : key,companyId,supplier.source]);
+        RETURNING id,source`, [orgId,name,domain,domain ? "domain:" + domain : key,companyId,supplier.source]);
+      if (row!.source === "recorded" || (row!.source === "fictional") !== (supplier.source === "fictional"))
+        fail("VALIDATION_FAILED", "Select suppliers from the current mode.");
       const supplierId = row!.id;
       const value = token();
       await sql.query(`INSERT INTO supplier_invitations(org_id,request_id,supplier_id,token_digest,expires_at)
@@ -94,6 +98,8 @@ export function openRfq(id: string, buyer: Buyer, input: OpenRfqInput) {
       invitations.push({ supplierId, name, token:value, url:"/invite#token=" + value });
     }
     // Reject duplicates first. A short list rolls back the entire transaction.
+    if (input.suppliers.some(s => s.source === "recorded" || (s.source === "fictional" && (!fictional || !demoMode()))))
+      fail("VALIDATION_FAILED", "Fictional suppliers require a separate demo round.");
     if (invitations.length < rfq.policy.minEligibleSuppliers)
       fail("VALIDATION_FAILED", "Invite at least as many suppliers as the required eligible count.");
     await sql.query("UPDATE procurement_requests SET opens_at=$1,closes_at=$2,state='OPEN' WHERE id=$3 AND org_id=$4",

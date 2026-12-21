@@ -3,13 +3,13 @@
  * Flow: requirement → AI query (rules fallback) → validate industries via Autocomplete → Company Search
  * (cached) → de-dupe → AI relevance with verbatim evidence from the company record → persist the run.
  * Never fabricates companies, contacts, stock, authorization or capabilities: every displayed claim must quote
- * a field Crustdata returned. DEMO (fictional) data is used only when no live or cached data exists.
+ * a field Crustdata returned. Demo mode is isolated from provider calls and saved searches.
  */
 import { z } from "zod";
 import type { Candidate, CandidateV3, CandidatesResponseV3, CompanyContact, DataStatus, EnrichResponse, Policy } from "@/lib/contract";
 import { db } from "@/server/db";
 import { structured } from "@/server/ai/client";
-import { companyContacts, crustdataConfigured, enrichCompany, identifyCompany as identifyRaw, searchCompanies, validIndustries, type Company } from "@/server/crustdata";
+import { companyContacts, crustdataConfigured, demoMode, enrichCompany, identifyCompany as identifyRaw, searchCompanies, validIndustries, type Company } from "@/server/crustdata";
 
 export const FICTIONAL_CANDIDATES: Candidate[] = [
   { name: "Supplier A — Northwind Devices (fictional)", domain: "northwind-devices.example", source: "fictional", reasons: ["Fictional demo supplier"] },
@@ -100,52 +100,66 @@ function toCandidate(c: Company, deliveryCity: string): CandidateV3 {
   };
 }
 
-const DEMO = (why: string, query: CandidatesResponseV3["query"], errors: string[]): CandidatesResponseV3 => ({
-  status: "DEMO", label: `DEMO data: fictional suppliers (${why}). Not real companies; no outreach is sent.`, fetchedAt: new Date().toISOString(),
-  searchId: null, query, candidates: FICTIONAL_CANDIDATES.map((c) => ({ ...c, relevance: null, evidence: [] })), ai: null, errors,
-});
+const age = (timestamp: string) => Math.max(0, Math.floor((Date.now() - Date.parse(timestamp)) / 1000));
+
+function noResults(status: "NOT_CONFIGURED" | "EMPTY" | "UNAVAILABLE", query: CandidatesResponseV3["query"],
+  errors: string[] = [], fetchedAt = new Date().toISOString()): CandidatesResponseV3 {
+  const labels = {
+    NOT_CONFIGURED: "Supplier search is not configured. Add a supplier manually.",
+    EMPTY: "No matching companies. Retry or add a supplier manually.",
+    UNAVAILABLE: "Supplier search unavailable. Retry or add a supplier manually.",
+  };
+  return { status, label: labels[status], query, errors, fetchedAt, cacheAgeSeconds: age(fetchedAt),
+    searchId: null, candidates: [], ai: null, retryable: status !== "NOT_CONFIGURED" };
+}
 
 export async function discoverForRequest(ctx: { orgId: string; requestId: string; userId: string; req: Req; refresh?: boolean }): Promise<CandidatesResponseV3> {
+  const localQuery = { ...rulesQuery(ctx.req), location: ctx.req.deliveryCity, generatedBy: "rules" as const };
+  if (demoMode()) return {
+    status: "DEMO", label: "Fictional demo suppliers. No outreach is sent.", fetchedAt: new Date().toISOString(),
+    cacheAgeSeconds: 0, retryable: false, searchId: null, query: localQuery, ai: null, errors: [],
+    candidates: FICTIONAL_CANDIDATES.map(c => ({ ...c, relevance: null, evidence: [] })),
+  };
   if (!ctx.refresh) {
     const [saved] = await db().query<{ id: string; result: CandidatesResponseV3; created_at: string | Date }>(
-      "SELECT id, result, created_at FROM supplier_searches WHERE org_id=$1 AND request_id=$2 ORDER BY created_at DESC LIMIT 1", [ctx.orgId, ctx.requestId]);
+      "SELECT id, result, created_at FROM supplier_searches WHERE org_id=$1 AND request_id=$2 AND data_status IN ('LIVE','CACHED') ORDER BY created_at DESC LIMIT 1", [ctx.orgId, ctx.requestId]);
     if (saved) {
       const r = saved.result;
-      return { ...r, searchId: saved.id, status: r.status === "DEMO" ? "DEMO" : "CACHED", label: r.status === "DEMO" ? r.label : `Saved search from ${new Date(saved.created_at).toISOString()} (Crustdata data; refresh to re-query)` };
+      if (["LIVE","CACHED"].includes(r.status) && r.candidates?.length &&
+        r.candidates.every(c => c.source === "crustdata") && Number.isFinite(Date.parse(r.fetchedAt))) {
+        return { ...r, searchId: saved.id, status: "CACHED", retryable: true, cacheAgeSeconds: age(r.fetchedAt),
+          label: `Saved Crustdata results fetched ${r.fetchedAt}. Refresh to check again.` };
+      }
     }
   }
+  if (!crustdataConfigured()) return noResults("NOT_CONFIGURED", localQuery);
   const q = await generateQuery(ctx.req);
   const errors: string[] = [];
   const industries = crustdataConfigured() && q.industries.length ? await validIndustries(q.industries) : [];
   const query = { searchQuery: q.searchQuery, keywords: q.keywords, industries, location: ctx.req.deliveryCity, generatedBy: q.generatedBy };
-  let result: CandidatesResponseV3;
-  if (!crustdataConfigured()) result = DEMO("live discovery not configured", query, errors);
-  else {
-    let s = await searchCompanies({ query: q.searchQuery, industries, bypassCache: ctx.refresh });
-    if (s.ok && s.data.length < 3 && industries.length) {
-      const wider = await searchCompanies({ query: q.searchQuery, industries: [], bypassCache: ctx.refresh });
-      if (wider.ok) { s = wider; query.industries = []; }
-    }
-    if (!s.ok) { errors.push(s.error); result = DEMO("provider unavailable", query, errors); }
-    else if (!s.data.length) result = DEMO("no matching companies found", query, errors);
-    else {
-      const seen = new Set<string>();
-      const companies = s.data.filter((c) => { const k = c.domain ?? c.name.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 10);
-      const rel = await explainRelevance(ctx.req, companies);
-      const order = { high: 0, medium: 1, low: 2 } as const;
-      const candidates = companies.map((c) => {
-        const cand = toCandidate(c, ctx.req.deliveryCity);
-        const x = rel.byId.get(c.crustdataId);
-        return x ? { ...cand, relevance: x.relevance, evidence: x.evidence } : cand;
-      }).sort((a, b) => (order[a.relevance ?? "low"] - order[b.relevance ?? "low"]) || (Number(b.reasons.some((r) => r.startsWith("Located"))) - Number(a.reasons.some((r) => r.startsWith("Located")))));
-      const status: DataStatus = s.status;
-      result = {
-        status, fetchedAt: s.fetchedAt, searchId: null, query, candidates, errors,
-        label: `${status === "LIVE" ? "LIVE" : "CACHED"} Crustdata Company Search${status === "CACHED" ? ` (fetched ${s.fetchedAt})` : ""}. A listing does not prove stock, capacity or reseller authorization. No outreach is sent.`,
-        ai: rel.model ? { model: rel.model, generatedAt: new Date().toISOString() } : null,
-      };
-    }
+  let s = await searchCompanies({ query: q.searchQuery, industries, bypassCache: ctx.refresh });
+  if (s.ok && s.data.length < 3 && industries.length) {
+    const wider = await searchCompanies({ query: q.searchQuery, industries: [], bypassCache: ctx.refresh });
+    if (wider.ok) { s = wider; query.industries = []; }
   }
+  if (!s.ok) return noResults("UNAVAILABLE", query, [s.error]);
+  if (s.refreshFailed) errors.push("Refresh failed. Showing previously fetched results.");
+  if (!s.data.length) return noResults(s.refreshFailed ? "UNAVAILABLE" : "EMPTY", query, errors, s.fetchedAt);
+  const seen = new Set<string>();
+  const companies = s.data.filter((c) => { const k = c.domain ?? c.name.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 10);
+  const rel = await explainRelevance(ctx.req, companies);
+  const order = { high: 0, medium: 1, low: 2 } as const;
+  const candidates = companies.map((c) => {
+    const cand = toCandidate(c, ctx.req.deliveryCity);
+    const x = rel.byId.get(c.crustdataId);
+    return x ? { ...cand, relevance: x.relevance, evidence: x.evidence } : cand;
+  }).sort((a, b) => (order[a.relevance ?? "low"] - order[b.relevance ?? "low"]) || (Number(b.reasons.some((r) => r.startsWith("Located"))) - Number(a.reasons.some((r) => r.startsWith("Located")))));
+  const status: DataStatus = s.status;
+  const result: CandidatesResponseV3 = {
+    status, retryable: status === "CACHED", cacheAgeSeconds: age(s.fetchedAt), fetchedAt: s.fetchedAt, searchId: null, query, candidates, errors,
+    label: `${status === "LIVE" ? "LIVE" : "CACHED"} Crustdata Company Search${status === "CACHED" ? ` (fetched ${s.fetchedAt})` : ""}. A listing does not prove stock, capacity or reseller authorization. No outreach is sent.`,
+    ai: rel.model ? { model: rel.model, generatedAt: new Date().toISOString() } : null,
+  };
   const [row] = await db().query<{ id: string }>(
     "INSERT INTO supplier_searches(org_id, request_id, created_by, data_status, query, result) VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb) RETURNING id",
     [ctx.orgId, ctx.requestId, ctx.userId, result.status, JSON.stringify(query), JSON.stringify(result)]);
@@ -153,12 +167,13 @@ export async function discoverForRequest(ctx: { orgId: string; requestId: string
 }
 
 export async function enrichForBuyer(crustdataId: string, includeContacts: boolean, deliveryCity: string): Promise<EnrichResponse> {
-  if (!crustdataConfigured()) return { status: "DEMO", fetchedAt: new Date().toISOString(), company: null, contacts: [], contactNote: "Live enrichment is not configured." };
+  if (demoMode() || !crustdataConfigured()) return { status: demoMode() ? "DEMO" : "NOT_CONFIGURED", fetchedAt: new Date().toISOString(), company: null, contacts: [], contactNote: "Live enrichment is not configured." };
   const e = await enrichCompany(crustdataId);
+  if (!e.ok) return { status: "UNAVAILABLE", fetchedAt: new Date().toISOString(), company: null, contacts: [], contactNote: "Enrichment unavailable. Retry later." };
   let contacts: CompanyContact[] = [];
   let contactNote = "Contacts not requested.";
   if (includeContacts) {
-    const p = await companyContacts({ crustdataId, domain: e.ok ? e.data?.domain : null });
+    const p = await companyContacts({ crustdataId, domain: e.data?.domain });
     if (p.ok) {
       contacts = p.data;
       contactNote = p.data.length
@@ -166,13 +181,12 @@ export async function enrichForBuyer(crustdataId: string, includeContacts: boole
         : "No people in sales/procurement roles found for this company.";
     } else contactNote = `Contact discovery unavailable (${p.error}).`;
   }
-  if (!e.ok) return { status: "DEMO", fetchedAt: new Date().toISOString(), company: null, contacts, contactNote: `${contactNote} Enrichment unavailable (${e.error}).` };
-  return { status: e.status, fetchedAt: e.fetchedAt, company: e.data ? toCandidate(e.data, deliveryCity) : null, contacts, contactNote };
+  return { status: e.data || contacts.length ? e.status : "EMPTY", fetchedAt: e.fetchedAt, company: e.data ? toCandidate(e.data, deliveryCity) : null, contacts, contactNote };
 }
 
 /** Company Identify for a manually added supplier (domain preferred). Null when unmatched/unavailable. */
 export async function identifyCompany(input: { domain?: string; name?: string }, policy: Pick<Policy, "deliveryCity">): Promise<{ candidate: CandidateV3; confidence: number } | null> {
-  if (!crustdataConfigured()) return null;
+  if (demoMode() || !crustdataConfigured()) return null;
   const r = await identifyRaw(input);
   if (!r.ok || !r.data.company) return null;
   const cand = toCandidate(r.data.company, policy.deliveryCity);

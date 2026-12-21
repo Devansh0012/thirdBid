@@ -13,7 +13,7 @@ const BASE = "https://api.crustdata.com";
 const API_VERSION = "2025-11-01";
 type FetchLike = typeof fetch;
 
-export type CallOk<T> = { ok: true; data: T; status: "LIVE" | "CACHED"; fetchedAt: string };
+export type CallOk<T> = { ok: true; data: T; status: "LIVE" | "CACHED"; fetchedAt: string; refreshFailed?: boolean };
 export type CallFail = { ok: false; error: string; httpStatus?: number };
 export type CallResult<T> = CallOk<T> | CallFail;
 
@@ -22,7 +22,7 @@ export function setCrustdataFetchForTests(f: FetchLike | undefined) {
   if (process.env.NODE_ENV !== "test") throw new Error("Test only");
   fetchOverride = f;
 }
-export const crustdataConfigured = () => !!process.env.CRUSTDATA_API_KEY;
+export const crustdataConfigured = () => !!process.env.CRUSTDATA_API_KEY?.trim();
 
 const inflight = new Map<string, Promise<CallResult<unknown>>>();
 const log = (endpoint: string, outcome: string, extra: Record<string, unknown> = {}) =>
@@ -69,18 +69,19 @@ export async function crustdataCall<T = unknown>(endpoint: string, body: unknown
         });
         if (res.ok) {
           const data = (await res.json()) as T;
-          log(endpoint, "ok", { ms: Date.now() - t0, attempt, credits: res.headers.get("x-credits-used") ?? undefined });
+          log(endpoint, "ok", { ms: Date.now() - t0, attempt });
           await cachePut(key, endpoint, data);
           return { ok: true, data, status: "LIVE", fetchedAt: new Date().toISOString() };
         }
-        const type = await res.json().then((j: { error?: { type?: unknown } }) => (typeof j?.error?.type === "string" ? j.error.type : "")).catch(() => "");
+        const rawType = await res.json().then((j: { error?: { type?: unknown } }) => (typeof j?.error?.type === "string" ? j.error.type : "")).catch(() => "");
+        const type = ["rate_limit_error", "authentication_error", "invalid_request_error"].includes(rawType) ? rawType : "";
         lastErr = { ok: false, error: `${endpoint} ${res.status}${type ? ` ${type}` : ""}`, httpStatus: res.status };
         log(endpoint, "http_error", { status: res.status, type, attempt });
         if (!(res.status === 429 || res.status >= 500) || attempt === 1) break;
         const ra = Number(res.headers.get("retry-after"));
         await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 3000) : 800);
       } catch (e) {
-        const timeout = (e as Error).name === "AbortError";
+        const timeout = e instanceof Error && e.name === "AbortError";
         lastErr = { ok: false, error: `${endpoint} ${timeout ? "timeout" : "network error"}` };
         log(endpoint, timeout ? "timeout" : "network_error", { attempt });
         if (attempt === 1) break;
@@ -89,7 +90,7 @@ export async function crustdataCall<T = unknown>(endpoint: string, body: unknown
         clearTimeout(timer);
       }
     }
-    if (cached) { log(endpoint, "stale_cache_served"); return { ok: true, data: cached.payload as T, status: "CACHED", fetchedAt: cached.fetchedAt }; }
+    if (cached) { log(endpoint, "stale_cache_served"); return { ok: true, data: cached.payload as T, status: "CACHED", fetchedAt: cached.fetchedAt, refreshFailed: true }; }
     return lastErr;
   })();
   inflight.set(key, run as Promise<CallResult<unknown>>);
@@ -149,7 +150,9 @@ export async function searchCompanies(p: { query: string; industries: string[]; 
   };
   const r = await crustdataCall<{ companies?: unknown[] }>("/company/search", body, { ttlMs: 24 * 3600e3, bypassCache: p.bypassCache });
   if (!r.ok) return r;
-  const companies = (Array.isArray(r.data?.companies) ? r.data.companies : []).map(narrowCompany).filter((c): c is Company => !!c);
+  if (!Array.isArray(r.data?.companies)) return { ok: false, error: "Invalid search response" } as const;
+  const companies = r.data.companies.map(narrowCompany).filter((c): c is Company => !!c);
+  if (r.data.companies.length && !companies.length) return { ok: false, error: "Invalid company records" } as const;
   return { ...r, data: companies };
 }
 
@@ -159,7 +162,7 @@ export async function validIndustries(labels: string[]): Promise<string[]> {
   for (const label of labels.slice(0, 3)) {
     const r = await crustdataCall<{ suggestions?: { value?: unknown }[] }>("/company/search/autocomplete", { field: "basic_info.industries", query: label.slice(0, 60), limit: 5 }, { ttlMs: 7 * 24 * 3600e3, timeoutMs: 6000 });
     if (!r.ok) continue;
-    const values = (r.data?.suggestions ?? []).map((s) => str(s?.value)).filter((v): v is string => !!v);
+    const values = (Array.isArray(r.data?.suggestions) ? r.data.suggestions : []).map((s) => str(s?.value)).filter((v): v is string => !!v);
     const exact = values.find((v) => v.toLowerCase() === label.toLowerCase());
     const close = values.find((v) => v.toLowerCase().includes(label.toLowerCase().split(" ")[0]!));
     const pick = exact ?? close;
@@ -221,4 +224,10 @@ export async function companyContacts(company: { crustdataId: string; domain?: s
     people.push({ name: name.slice(0, 120), title: str(bp.current_title)?.slice(0, 160) ?? null, profileUrl: str(sh.profile_url), location: str(loc.raw) ?? ([str(loc.city), str(loc.country)].filter(Boolean).join(", ") || null) });
   }
   return { ...r, data: people };
+}
+
+/** Demo discovery is opt-in and cannot be enabled in a production build. */
+export function demoMode() {
+  return process.env.QUOTIENT_DEMO_MODE === "1" && process.env.NODE_ENV !== "production"
+    && process.env.VERCEL_ENV !== "production";
 }

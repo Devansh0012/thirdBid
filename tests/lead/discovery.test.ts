@@ -18,7 +18,7 @@ beforeAll(async () => {
   await db.query("INSERT INTO organizations(id,name,slug) VALUES ($1,'Org','org')", [ORG]);
   await db.query(`INSERT INTO procurement_requests(id,org_id,created_by,title,state,policy_snapshot) VALUES ($1,$2,$3,'Chairs','DRAFT',$4::jsonb)`, [REQ, ORG, USER, JSON.stringify(policy)]);
 }, 30_000); // PGlite boot + all migrations can exceed the 10 s default under a parallel full run
-afterEach(() => { setCrustdataFetchForTests(undefined); setAiParserForTests(undefined); vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllEnvs(); setCrustdataFetchForTests(undefined); setAiParserForTests(undefined); });
 
 describe("crustdata client", () => {
   it("sends documented headers, caches, and serves CACHED without a second call", async () => {
@@ -168,4 +168,14 @@ describe("Q3 isolation", () => {
       VALUES ($1,$2,$3,'DEMO','{}',$4)`, [ORG,REQ,USER,{status:"DEMO",candidates:[{source:"fictional"}]}]);
     expect(await discoverForRequest({ ...ctx, refresh: false })).toMatchObject({ status: "NOT_CONFIGURED", candidates: [] });
   });
+});
+
+it("Q3 never relays arbitrary upstream error types or credentials", async () => {
+  vi.stubEnv("CRUSTDATA_API_KEY", "testcredential");
+  setCrustdataFetchForTests(async () => json({ error: { type: "testcredential" } }, 403));
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  try {
+    const r = await crustdataCall("/company/search", { q: "redacted" }, { ttlMs: 0 });
+    expect(JSON.stringify([r, log.mock.calls])).not.toContain("testcredential");
+  } finally { log.mockRestore(); }
 });

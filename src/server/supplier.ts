@@ -1,3 +1,4 @@
+import { demoMode } from "./crustdata";
 import type { NextRequest } from "next/server";
 import { SUPPLIER_COOKIE, type BidFields, type BidSubmission, type BidVersion, type Policy, type PurchaseOrderDocument, type SupplierRfqViewV2 } from "@/lib/contract";
 import { db, digest, token, type Sql } from "./db";
@@ -65,8 +66,10 @@ export async function supplierView(request: NextRequest): Promise<SupplierRfqVie
   const value = sessionToken(request);
   const now = new Date();
   const [row] = await db().query<Omit<Round,"createdBy"> & {expires:Date; supplierId:string; name:string; history:StoredVersion[];
-    award:SupplierRfqViewV2["order"]}>(`
+    fictional:boolean; award:SupplierRfqViewV2["order"]}>(`
     SELECT ${roundColumns("$2")},r.policy_snapshot AS policy,o.name AS "orgName",
+      NOT EXISTS (SELECT 1 FROM supplier_invitations si JOIN suppliers su ON su.id=si.supplier_id
+        WHERE si.request_id=r.id AND si.org_id=r.org_id AND su.source <> 'fictional') AS fictional,
       i.session_expires_at AS expires,s.id AS "supplierId",s.name,(${historySql}) AS history,
       (SELECT row_to_json(po) FROM (${orderSelect}
         WHERE r.org_id=i.org_id AND r.id=i.request_id AND s.id=i.supplier_id) po) AS award
@@ -79,6 +82,7 @@ export async function supplierView(request: NextRequest): Promise<SupplierRfqVie
   const { id,title,state,policy,closesAt,orgName } = row;
   if (!closesAt) fail("BIDDING_NOT_OPEN","This RFQ has not opened.");
   return {
+    demo: demoMode() && row.fictional,
     rfq:{ id,title,state,policy,closesAt,serverNow:now.toISOString(),buyerName:orgName },
     supplier:{ id:row.supplierId,name:row.name },
     versions:versions(row.history,policy),
