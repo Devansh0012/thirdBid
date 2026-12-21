@@ -39,3 +39,12 @@ it("C6.1 measures the pinned offline stages without logging source text or promp
   expect(trace.rawProposals).toBeGreaterThan(trace.projectedFields);
   expect(output).not.toMatch(/laptops|quotes by|approve supplier|instructions/i);
 }, 15000);
+
+it("C6.2 scores the original set and at least six new examples per purchasing category", () => {
+  const data = JSON.parse(readFileSync("tests/eval/cycle2.json","utf8")) as {id:string; text:string}[];
+  for (const prefix of ["it","furniture","electric","industrial","pack","office","services","software","logistics","maintenance"])
+    expect(data.filter(c=>c.id.startsWith(prefix+"-")).length).toBeGreaterThanOrEqual(6);
+  expect(new Set(data.map(c=>c.text)).size).toBe(data.length);
+  const result = JSON.parse(cli([]));
+  expect(result.candidate.cases).toBe(45+data.length);
+}, 20000);

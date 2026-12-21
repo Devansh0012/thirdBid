@@ -176,7 +176,8 @@ async function main() {
     return;
   }
   const candidate = loadExtractor();
-  const all = parseCases(readAt(opts.live ? fixedCases : undefined, opts.cases ?? dev), candidate);
+  const all = parseCases(opts.live || opts.cases ? readAt(opts.live ? fixedCases : undefined, opts.cases ?? dev)
+    : JSON.stringify([dev, "tests/eval/cycle2.json"].flatMap(p => JSON.parse(readAt(undefined,p)))), candidate);
   const limit = Number(opts.limit ?? all.length);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > all.length) throw Error("Invalid --limit");
   const cases = all.slice(0, limit);
