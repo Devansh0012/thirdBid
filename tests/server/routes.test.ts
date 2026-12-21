@@ -579,3 +579,40 @@ it("Q3 exposes demo controls only on explicitly enabled all-fictional rounds", a
   vi.stubEnv("QUOTIENT_DEMO_MODE", "");
   expect((await (await own(request(session))).json()).demo).toBe(false);
 });
+
+const actions = async (who: string) => (await (await dashboard(request(who))).json()).actions;
+
+it("C3.1 shows only role-appropriate decisions and no action data for open rounds", async () => {
+  const round = await three();
+  expect(await actions(manager)).toEqual([]);
+  const revised = await offer(round.a, 30, bid.unitPricePaise, 1);
+  round.close();
+  expect(await actions(other)).toEqual([]);
+  expect(await actions(finance)).toEqual([]);
+  expect(await actions(manager)).toMatchObject([{ rfqId: round.id, kind: "REVIEW_CLOSED", eligibleCount: 3 }]);
+  const pending = await (await round.order(revised.id)).json();
+  expect(await actions(manager)).toMatchObject([{ kind: "AWAITING_APPROVAL", approvalId: pending.id }]);
+  for (const who of [admin, finance]) {
+    expect(await actions(who)).toMatchObject([{ kind: "DECIDE_APPROVAL", approvalId: pending.id }]);
+  }
+  const { order } = await (await decision(pending.id)).json();
+  expect(await actions(manager)).toMatchObject([{ kind: "AWAIT_ACK", poNumber: order.poNumber }]);
+  expect(await actions(finance)).toEqual([]);
+  await acknowledge(request(round.a, {}));
+  expect(await actions(admin)).toEqual([]);
+});
+
+it("C3.1 matches evaluator hold reasons and caps the queue oldest first", async () => {
+  const round = await three();
+  round.close();
+  const { decision: held } = await (await round.read()).json();
+  expect(await actions(manager)).toMatchObject([{ kind: "ON_HOLD", eligibleCount: 2, minEligible: 3, holdReasons: held.reasons }]);
+  await db().query(`INSERT INTO procurement_requests(org_id,created_by,title,policy_snapshot,created_at)
+    SELECT $1,$2,'Draft '||n,$3,$4::timestamptz + n * interval '1 minute' FROM generate_series(1,21) n`,
+    [org, users.manager, policy, round.closesAt]);
+  const queue = await actions(admin);
+  expect(queue).toHaveLength(20);
+  expect(queue[1]).toMatchObject({ kind: "OPEN_DRAFT", rfqTitle: "Draft 1" });
+  expect(queue.at(-1)).toMatchObject({ kind: "OPEN_DRAFT", rfqTitle: "Draft 19" });
+  expect(JSON.stringify(queue)).not.toMatch(/Paise|advance|versions|fields|supplierId/);
+});

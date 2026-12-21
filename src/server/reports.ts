@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { AuditEntry, DashboardResponse, Notification } from "@/lib/contract";
+import { decide } from "./evaluator";
+import type { DashboardAction, Policy, AuditEntry, DashboardResponse, Notification } from "@/lib/contract";
 import type { NextRequest } from "next/server";
 import { buyerRead, type Buyer } from "./buyer";
 import { db, money, type Sql } from "./db";
@@ -53,10 +54,28 @@ export function auditLog(buyer: Buyer, id: string | null) {
     ORDER BY a.created_at DESC LIMIT 200`,[buyer.orgId,id,new Date()]);
 }
 
+type WorkItem = {
+  id: string; title: string; since: string; closesAt: string | null;
+  approvalId: string | null; poNumber: string | null; canDecide: boolean;
+  policy: Policy | null; offers: Parameters<typeof decide>[1];
+};
+
+function action(row: WorkItem): DashboardAction {
+  const base = { rfqId: row.id, rfqTitle: row.title, since: new Date(row.since).toISOString(),
+    closesAt: row.closesAt && new Date(row.closesAt).toISOString() };
+  if (row.poNumber) return { ...base, kind: "AWAIT_ACK", poNumber: row.poNumber };
+  if (row.approvalId) return { ...base, kind: row.canDecide ? "DECIDE_APPROVAL" : "AWAITING_APPROVAL", approvalId: row.approvalId };
+  if (!row.policy) return { ...base, kind: "OPEN_DRAFT" };
+  const decision = decide(row.policy, row.offers);
+  return { ...base, eligibleCount: decision.eligibleCount, minEligible: row.policy.minEligibleSuppliers,
+    ...(decision.status === "HOLD" ? { kind: "ON_HOLD", holdReasons: decision.reasons } : { kind: "REVIEW_CLOSED" }) };
+}
+
 type DashboardRow = Pick<DashboardResponse,"counts"|"spend"|"recentRfqs"|"pendingApprovals"|"recentOrders"> & {
   policy: DashboardResponse["policy"] & { policyViolations: number };
   invited: number;
   activity: AuditEntry[];
+  work: WorkItem[];
 };
 
 export async function dashboard(request: NextRequest): Promise<DashboardResponse> {
@@ -66,6 +85,17 @@ export async function dashboard(request: NextRequest): Promise<DashboardResponse
     closed AS (SELECT id FROM rfqs WHERE state IN ('CLOSED','ORDERED') AND "closesAt" <= $4),
     pending AS (${approvalSelect} JOIN closed c ON c.id=r.id WHERE r.org_id=m."orgId" AND a.status='PENDING'),
     issued AS (${orderSelect} JOIN closed c ON c.id=r.id WHERE r.org_id=m."orgId"),
+    work AS (
+      SELECT f.id,f.title,f."closesAt",p.id AS "approvalId",o."poNumber",
+        m.role <> 'PROCUREMENT_MANAGER' AND p."requestedBy"->>'userId' <> m."userId"::text AS "canDecide",
+        COALESCE(o."approvedAt",p."requestedAt",f."closesAt",f."createdAt") AS since,
+        f.state='CLOSED' AND p.id IS NULL AS evaluate
+      FROM rfqs f LEFT JOIN pending p ON p."rfqId"=f.id LEFT JOIN issued o ON o."rfqId"=f.id
+      WHERE (m.role <> 'FINANCE_APPROVER' AND
+        (f.state='DRAFT' OR (f.state='CLOSED' AND f."closesAt" <= $4) OR o.status='ISSUED'))
+        OR (p.id IS NOT NULL AND p."requestedBy"->>'userId' <> m."userId"::text)
+      ORDER BY since,f.id LIMIT 20
+    ),
     policy AS (
       SELECT count(*) FILTER (WHERE prev.eligibility <> 'ELIGIBLE')::int AS "revisionsAfterFinding",
         count(*) FILTER (WHERE v.revision=q.latest_revision AND v.eligibility='INELIGIBLE')::int AS "ineligibleQuotes",
@@ -86,6 +116,15 @@ export async function dashboard(request: NextRequest): Promise<DashboardResponse
         'last30DaysPaise',COALESCE(sum("totalPaise") FILTER (WHERE "approvedAt">=$5),0)
       ) FROM issued) AS spend,
       (SELECT row_to_json(policy) FROM policy) AS policy,
+      ARRAY(SELECT row_to_json(item) FROM (
+        SELECT w.*,CASE WHEN w.evaluate THEN r.policy_snapshot END AS policy,
+          ARRAY(SELECT json_build_object('id',v.id,'revision',v.revision,'fields',v.fields,'supplierId',i.supplier_id)
+            FROM supplier_invitations i JOIN quotations q ON q.invitation_id=i.id
+            JOIN quotation_revisions v ON v.quotation_id=q.id AND v.revision=q.latest_revision
+            WHERE w.evaluate AND i.request_id=w.id AND i.org_id=m."orgId") AS offers
+        FROM work w JOIN procurement_requests r ON r.id=w.id AND r.org_id=m."orgId"
+        ORDER BY w.since,w.id
+      ) item) AS work,
       (SELECT count(*)::int FROM supplier_invitations i JOIN closed c ON c.id=i.request_id
         WHERE i.org_id=m."orgId") AS invited,
       ARRAY(SELECT row_to_json(x) FROM (
@@ -101,7 +140,7 @@ export async function dashboard(request: NextRequest): Promise<DashboardResponse
   const {policyViolations,...policy} = value!.policy;
   const approvedValuePaise = money(spend.orderedTotalPaise);
   return {
-    role:buyer.role,counts,policy,approvedValuePaise,policyViolations,
+    role:buyer.role,counts,policy,approvedValuePaise,policyViolations,actions:value!.work.map(action),
     responseRate:{invited,responded:policy.quotesTotal},
     statusBreakdown:{DRAFT:counts.draft,OPEN:counts.open,CLOSED:counts.closed,ORDERED:counts.ordered},
     recentActivity:activity.map(entry => ({ ...entry,createdAt:new Date(entry.createdAt).toISOString(),

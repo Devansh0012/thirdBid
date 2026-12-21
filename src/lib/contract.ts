@@ -301,7 +301,20 @@ export type AuditEntry = { id: string; actor: string; action: string; entity: st
 // GET /api/audit?rfqId= (ORGANIZATION_ADMIN, FINANCE_APPROVER) → AuditEntry[]
 
 // ---------- Dashboard (all figures from DB rows) ----------
+export type DashboardAction = {
+  rfqId: string;
+  rfqTitle: string;
+  kind: "OPEN_DRAFT" | "REVIEW_CLOSED" | "ON_HOLD" | "AWAITING_APPROVAL" | "DECIDE_APPROVAL" | "AWAIT_ACK";
+  holdReasons?: HoldReason[];
+  eligibleCount?: number;
+  minEligible?: number;
+  closesAt?: string | null;
+  approvalId?: string;
+  poNumber?: string;
+  since: string;
+};
 export type DashboardResponse = DashboardExtras & {
+  actions?: DashboardAction[];
   role: OrgRole;
   counts: { draft: number; open: number; closed: number; ordered: number; pendingApprovals: number; unacknowledgedOrders: number };
   spend: { orderedTotalPaise: number; orderedCount: number; last30DaysPaise: number };
