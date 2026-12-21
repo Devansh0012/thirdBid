@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ROLE_LABEL, useSession } from "@/components/app-shell";
 import { Card, ErrorBanner, StateBadge, cx } from "@/components/ui";
 import { api, handleAuthError } from "@/lib/api-client";
-import type { DashboardResponse, HoldReason } from "@/lib/contract";
+import type { DashboardAction, DashboardResponse, HoldReason } from "@/lib/contract";
 import { formatIST, formatLakh } from "@/lib/format";
 
 
@@ -23,8 +23,7 @@ function Skeleton() {
   return <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-[92px] animate-pulse rounded-xl bg-slate-100" />)}</div>;
 }
 
-// Agreed with sora as C3.1 (DashboardResponse.actions). Local copy until the contract commit is picked.
-type Action = { rfqId: string; rfqTitle: string; kind: "OPEN_DRAFT" | "REVIEW_CLOSED" | "ON_HOLD" | "AWAITING_APPROVAL" | "DECIDE_APPROVAL" | "AWAIT_ACK"; holdReasons?: HoldReason[]; eligibleCount?: number; minEligible?: number; closesAt?: string | null; approvalId?: string; poNumber?: string; since: string };
+type Action = DashboardAction;
 const HOLD_TEXT: Record<HoldReason, string> = {
   INSUFFICIENT_ELIGIBLE: "Not enough eligible quotes",
   TIE_FOR_LOWEST: "Two eligible quotes tie for lowest total",
@@ -51,7 +50,7 @@ export default function Dashboard() {
 
   const first = (me.user.fullName ?? me.user.email).split(/[ @]/)[0];
   // Fallback when the server does not send an action list: derive what we can from counts and recent items.
-  const actions: Action[] | null = d ? (d as DashboardResponse & { actions?: Action[] }).actions ?? [
+  const actions: Action[] | null = d ? d.actions ?? [
     ...d.pendingApprovals.map((a): Action => ({ rfqId: a.rfqId, rfqTitle: a.rfqTitle, kind: can("approval.decide") ? "DECIDE_APPROVAL" : "AWAITING_APPROVAL", approvalId: a.id, since: a.requestedAt })),
     ...d.recentRfqs.filter(r => r.state === "DRAFT").map((r): Action => ({ rfqId: r.id, rfqTitle: r.title, kind: "OPEN_DRAFT", since: r.createdAt })),
     ...d.recentRfqs.filter(r => r.state === "CLOSED" && !d.pendingApprovals.some(a => a.rfqId === r.id)).map((r): Action => ({ rfqId: r.id, rfqTitle: r.title, kind: "REVIEW_CLOSED", since: r.closesAt ?? r.createdAt })),
