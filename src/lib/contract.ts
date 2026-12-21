@@ -205,7 +205,7 @@ export const ERROR_STATUS = {
   PROVIDER_UNAVAILABLE: 502,
 } as const;
 export type ErrorCode = keyof typeof ERROR_STATUS;
-export type ApiError = { error: { code: ErrorCode; message: string; details?: unknown } };
+export type ApiError = { error: { code: ErrorCodeV2; message: string; details?: unknown } };
 
 // ---------- Session cookies (httpOnly, set by server) ----------
 export const BUYER_COOKIE = "tb_buyer"; // created by POST /api/buyer/session
@@ -247,6 +247,10 @@ export type MeResponse = {
   activeOrgId: string | null; // from httpOnly cookie tb_org, validated against memberships
 };
 export const ACTIVE_ORG_COOKIE = "tb_org";
+// Scoped buyer requests must identify the context displayed in the current tab.
+// The server still derives authority exclusively from the session and membership.
+export const EXPECTED_ORG_HEADER = "x-quotient-org";
+export const EXPECTED_USER_HEADER = "x-quotient-user";
 export const SetActiveOrgSchema = z.object({ orgId: z.string().uuid() }); // POST /api/me/active-org
 
 // ---------- Organizations ----------
@@ -329,6 +333,8 @@ export type DashboardResponse = DashboardExtras & {
 export const ERROR_STATUS_V2 = {
   ...ERROR_STATUS,
   NO_ACTIVE_ORG: 409, // signed in but no org selected / onboarding required
+  ORG_CHANGED: 409,
+  SESSION_CHANGED: 409,
   SELF_APPROVAL: 403,
   APPROVAL_NOT_PENDING: 409,
   LAST_ADMIN: 409,

@@ -61,10 +61,17 @@ function decision(id:string, who=finance, choice="APPROVE") {
   return decide(request(who,{decision:choice}),{params:Promise.resolve({id})});
 }
 
+function buyerHeaders(cookie: string): Record<string,string> {
+  const actor = cookie.match(/^test=([^;]+)/)?.[1] as keyof typeof users;
+  if (!users[actor]) return { cookie };
+  const displayedOrg = cookie.match(/tb_org=([^;]+)/)?.[1] ?? (actor === "other" ? orbit : org);
+  return {cookie, "x-quotient-org":displayedOrg, "x-quotient-user":users[actor]};
+}
+
 function request(cookie = "", data?: unknown, query = "") {
   return new NextRequest("http://localhost/api/test" + query, {
     method: data === undefined ? "GET" : "POST",
-    headers: { cookie, "Content-Type": "application/json" },
+    headers: { ...buyerHeaders(cookie), "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
 }
@@ -620,9 +627,52 @@ it("C3.1 matches evaluator hold reasons and caps the queue oldest first", async 
 
 import { DELETE as deleteMember } from "@/app/api/orgs/members/[userId]/route";
 
+it("C5.1 rejects a different tab's active organisation before creating, reading or removing a member", async () => {
+  await db().query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'ORGANIZATION_ADMIN')", [orbit,users.admin]);
+  try {
+    const switched = admin + "; tb_org=" + orbit;
+    const stale = (data?: unknown) => {
+      const req = request(switched, data);
+      req.headers.set("x-quotient-org", org);
+      return req;
+    };
+    const changed = async (r: Response) => {
+      expect(r.status).toBe(409);
+      expect(await r.json()).toEqual({error:{code:"ORG_CHANGED",message:"Your organisation changed in another tab. Reload to continue."}});
+    };
+    await changed(await create(stale({ title:"Acme draft",policy })));
+    await changed(await dashboard(stale()));
+    await changed(await deleteMember(new NextRequest("http://localhost/api/orgs/members/"+users.other,
+      { method:"DELETE", headers:stale().headers }), { params:Promise.resolve({userId:users.other}) }));
+    expect(await db().query("SELECT id FROM procurement_requests")).toHaveLength(0);
+    expect((await dashboard(request(other))).status).toBe(200);
+    expect((await dashboard(request(switched))).status).toBe(200);
+    expect((await create(request(switched, {title:"Orbit draft", policy}))).status).toBe(201);
+    expect(await db().query("SELECT org_id FROM procurement_requests")).toEqual([{org_id:orbit}]);
+  } finally {
+    await db().query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [orbit,users.admin]);
+  }
+});
+
+it("C5.1 checks the resolved membership even without an active-org cookie", async () => {
+  const req = request(manager);
+  req.headers.set("x-quotient-org", orbit);
+  await error(await dashboard(req),409,"ORG_CHANGED");
+  await error(await list(req),409,"ORG_CHANGED");
+});
+
+it("C5.1 blocks a different account in the same organisation before saving a draft", async () => {
+  const req = request(admin, {title:"Manager draft",policy});
+  req.headers.set("x-quotient-user", users.manager);
+  const response = await create(req);
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({error:{code:"SESSION_CHANGED",message:"You signed in as someone else in another tab. Reload to continue."}});
+  expect(await db().query("SELECT id FROM procurement_requests")).toHaveLength(0);
+});
+
 it("Q4 removal retains history, clears only the removed inbox and immediately denies a still-authenticated session", async () => {
   const remove = (who: string, userId: string) => deleteMember(new NextRequest("http://localhost/api/orgs/members/"+userId,
-    { method: "DELETE", headers: { cookie: who } }), { params: Promise.resolve({ userId }) });
+    { method: "DELETE", headers: buyerHeaders(who) }), { params: Promise.resolve({ userId }) });
   const round = await setup();
   await error(await remove(manager, users.admin), 403, "FORBIDDEN");
   await error(await remove(admin, users.other), 404, "NOT_FOUND");
@@ -646,7 +696,7 @@ it("Q4 allows self-removal with a second administrator", async () => {
   await db().query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'ORGANIZATION_ADMIN')", [org,users.other]);
   try {
     const r = await deleteMember(new NextRequest("http://localhost/api/orgs/members/"+users.other,
-      { method: "DELETE", headers: { cookie: other+"; tb_org="+org } }), { params: Promise.resolve({ userId: users.other }) });
+      { method: "DELETE", headers: buyerHeaders(other+"; tb_org="+org) }), { params: Promise.resolve({ userId: users.other }) });
     expect(r.status).toBe(200);
     expect((await dashboard(request(other))).status).toBe(200);
   } finally { await db().query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org,users.other]); }
@@ -695,7 +745,7 @@ it("Q4 blocks cross-origin browser requests before buyer, redemption and supplie
   }
   expect((await (await own(request(session))).json()).versions).toEqual([]);
   const safe = new NextRequest("http://localhost/api/test", { method: "POST",
-    headers: { cookie: manager, origin: "http://localhost", "sec-fetch-site": "same-origin" },
+    headers: { ...buyerHeaders(manager), origin: "http://localhost", "sec-fetch-site": "same-origin" },
     body: JSON.stringify({ title: "Allowed", policy }) });
   expect((await create(safe)).status).toBe(201);
 });
@@ -744,8 +794,8 @@ it("Q4 covers every API handler with signed-out, wrong-role and stale-org reques
       const label = method + " " + path;
       const postBody = path === "supplier/bids" ? { ...bid, expectedRevision: 0 }
         : { orgId: org, name: "Sample", token: randomUUID() };
-      const run = (cookie: string) => handler(new NextRequest("http://localhost/api/"+path, {
-        headers: { cookie }, method, body: method === "GET" ? undefined : JSON.stringify(postBody),
+      const run = (cookie: string, headers = buyerHeaders(cookie)) => handler(new NextRequest("http://localhost/api/"+path, {
+        headers, method, body: method === "GET" ? undefined : JSON.stringify(postBody),
       }), context);
       const publicToken = path === "invites/redeem";
       const supplier = path.startsWith("supplier/");
@@ -753,7 +803,11 @@ it("Q4 covers every API handler with signed-out, wrong-role and stale-org reques
       expect(response.status, label).toBe(publicToken ? 403 : 401);
       expect(response.headers.get("Cache-Control"), label).toContain("no-store");
       if (!publicToken && !supplier && !identityRoutes.includes(path)) {
-        expect((await run(manager+"; tb_org="+orbit)).status, label).toBe(409);
+        await error(await run(manager,{cookie:manager,"x-quotient-user":users.manager}),409,"ORG_CHANGED");
+        await error(await run(manager,{cookie:manager,"x-quotient-org":org}),409,"SESSION_CHANGED");
+        await error(await run(manager,{...buyerHeaders(manager),"x-quotient-user":users.finance}),409,"SESSION_CHANGED");
+        await error(await run(manager,{...buyerHeaders(manager+"; tb_org="+org),"x-quotient-org":orbit}),409,"ORG_CHANGED");
+        await error(await run(manager+"; tb_org="+orbit),409,"NO_ACTIVE_ORG");
         if (path.startsWith("orgs/members") || path === "audit" || label === "PUT orgs/policy"
           || path.startsWith("approvals/")) {
           expect((await run(manager)).status, label).toBe(403);

@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
-import { ACTIVE_ORG_COOKIE, PERMISSIONS, can, type Membership, type MeResponse, type Permission, type Policy } from "@/lib/contract";
+import { ACTIVE_ORG_COOKIE, EXPECTED_ORG_HEADER, EXPECTED_USER_HEADER, PERMISSIONS, can, type Membership, type MeResponse, type Permission, type Policy } from "@/lib/contract";
 import { createClient } from "@/lib/supabase/server";
 import { db, type Sql } from "./db";
 import { checkOrigin, fail, sessionResponse } from "./http";
@@ -59,31 +59,47 @@ const membership = `SELECT org_id AS "orgId", user_id AS "userId", role
   FROM organization_members WHERE user_id=$1 AND ($2::text IS NULL OR org_id::text=$2)
   ORDER BY joined_at, org_id LIMIT 1`;
 
-async function memberParams(request: NextRequest) {
-  const user = await identity(request);
-  return [user.id, request.cookies.get(ACTIVE_ORG_COOKIE)?.value ?? null];
+function orgChanged(): never {
+  fail("ORG_CHANGED", "Your organisation changed in another tab. Reload to continue.");
 }
 
-function checkBuyer(buyer: Buyer | undefined, permission: Permission) {
+async function memberParams(request: NextRequest) {
+  const user = await identity(request);
+  const active = request.cookies.get(ACTIVE_ORG_COOKIE)?.value ?? null;
+  const expectedOrg = request.headers.get(EXPECTED_ORG_HEADER);
+  if (!expectedOrg || (active !== null && active !== expectedOrg)) orgChanged();
+  if (request.headers.get(EXPECTED_USER_HEADER) !== user.id)
+    fail("SESSION_CHANGED", "You signed in as someone else in another tab. Reload to continue.");
+  return { params: [user.id, active], expectedOrg };
+}
+
+function checkBuyer(buyer: Buyer | undefined, permission: Permission, expectedOrg: string) {
   if (!buyer) fail("NO_ACTIVE_ORG", "Select an organization you belong to.");
+  if (buyer.orgId !== expectedOrg) orgChanged();
   if (!can(buyer.role, permission)) fail("FORBIDDEN", "Your role cannot perform this action.");
   return buyer;
 }
 
 export async function requireBuyer(request: NextRequest, permission: Permission = "rfq.read"): Promise<Buyer> {
-  const [buyer] = await db().query<Buyer>(membership, await memberParams(request));
-  return checkBuyer(buyer,permission);
+  const {params,expectedOrg} = await memberParams(request);
+  const [buyer] = await db().query<Buyer>(membership, params);
+  return checkBuyer(buyer,permission,expectedOrg);
 }
 
 // The lateral query returns at most one row, scoped by m."orgId" and m."userId".
 // Keep membership even for missing resources so 409/403 precede 404. Data parameters start at $4.
 export async function buyerRead<T>(request: NextRequest, permission: Permission, statement: string, params: unknown[]) {
+  const context = await memberParams(request);
+  // Without a cookie the first membership is selected. Guard the lateral read
+  // against a different displayed org without letting the header choose it.
+  const args = [...context.params, PERMISSIONS[permission], ...params, context.expectedOrg];
   const [row] = await db().query<{ buyer: Buyer; value: T | null }>(`
     SELECT row_to_json(m) AS buyer, row_to_json(data) AS value FROM (${membership}) m
     LEFT JOIN LATERAL (
-      SELECT result.* FROM (${statement}) result WHERE m.role::text=ANY($3::text[])
-    ) data ON true`, [...await memberParams(request), PERMISSIONS[permission], ...params]);
-  const buyer = checkBuyer(row?.buyer,permission);
+      SELECT result.* FROM (${statement}) result
+      WHERE m.role::text=ANY($3::text[]) AND m."orgId"::text=$${args.length}
+    ) data ON true`, args);
+  const buyer = checkBuyer(row?.buyer,permission,context.expectedOrg);
   return { buyer, value: row!.value };
 }
 
