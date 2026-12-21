@@ -3,6 +3,7 @@ node_modules
 data/*.db*
 .env*
 !.env.example
+!.env.staging.example
 *.tsbuildinfo
 .claude/settings.local.json
 supabase/.temp
