@@ -32,11 +32,13 @@ Public brand **Quotient**. Repository, auth identifiers, DB names, cookie names 
 | Q2 | sora | Q1 contract | Extraction fixes, eval command (≥40 cases), frozen candidate; holdouts run by gino | v1 candidate FAILED gate; F2.2–F2.4 in progress, v2 holdouts locked |
 | U-review | gino | Q2 contract | Review page: source beside terms, unresolved first, calculations, one question per ambiguity, explicit default acceptance, stale-confirmation reset, retained corrections | DONE: `node tests/e2e/review-check.mjs` 20/20 at 390 and 1440 |
 | H1 | gino | — | ≥12 holdouts locked before tuning | v1 DONE then SPENT: 14 cases, sha256 spec `e385723f…11eda5`, runner `055c94c1…4682c4`. v2 LOCKED 21 Dec: 12 cases, spec `ef92ea28…5df2f9b`, runner `b7ad37f5…d73a12` |
-| Q3 | sora | Q2 frozen | Demo/live separation, Crustdata states, order lifecycle | TODO |
-| U-design | gino | — | Homepage + review page, two compositions each, chosen one carried through the app | TODO |
-| Q4 | sora | Q3 | Tenant isolation, roles, invites, deadlines, races, TLS, CSRF, rate limits, logging | TODO |
-| OPS | gino | — | Operations and pilot onboarding checklist | TODO |
-| REL | gino | all | Combined SHA review, checks, browser E2E, go/no-go | TODO |
+| Q3 | sora | Q2 frozen | Demo/live separation, Crustdata states, order lifecycle | DONE: 5e3c93d, fcf76ea, 0aa69e1, 2665249 |
+| C3.1 | sora | Q3 | Dashboard action list | DONE: f05fcc3 |
+| U-design | gino | — | Homepage + review page, two compositions each, chosen one carried through the app | DONE (Phase 3 results) |
+| Q4 | sora | Q3 | Tenant isolation, roles, invites, deadlines, races, TLS, CSRF, rate limits, logging | DONE with open items B, C(remote), G(clock), I(alerting): 0e1f4df, c6272f7, 2363436, 1e10649, 8ac9e09 |
+| OPS | gino | — | Operations and pilot onboarding checklist | DONE: [docs/operations.md](docs/operations.md) |
+| R5 | sora | REL | Independent read-only review of the combined SHA | IN PROGRESS |
+| REL | gino | all | Combined SHA review, checks, browser E2E, go/no-go | IN PROGRESS |
 
 ## Phase 1 results — the buyer's problem (21 Dec, local production build, base 92eaf73)
 
@@ -84,6 +86,33 @@ Errata: H10 expected ₹75,000 as 75,000,000 paise; corrected to 7,500,000 (gino
 **Trade-off (e203eed).** Model proposals for money, dates, percentages, declarations and eligibility are accepted only when the rules reader independently finds the same value. Safe against invented values, but the model cannot rescue phrasing the rules miss, so coverage equals the rules reader's coverage. F2.3 lets the model propose item + quantity together from one verbatim quote.
 
 **Live model quality: UNVERIFIED.** No OpenAI key exists in either worktree; the opt-in live comparison (`--live --max-usd`) was built but not run. It needs human approval of a model and a cost ceiling.
+
+v2 locked estimate (12 fresh cases, written before the F2.3/F2.4 freeze; sha256 `ef92ea28…`), baseline 92eaf73 vs candidate 76ea432:
+
+| Variant | Stated values correct | Missed | Silently wrong | Critical silent errors | Ambiguities surfaced | Unsupported autofills |
+| --- | --- | --- | --- | --- | --- | --- |
+| Baseline | 31/63 (49.2%) | 26 | 6 | 9 | 1/5 | 1 |
+| Candidate | 55/63 (87.3%) | 8 | 0 | 0 | 5/5 | 0 |
+
+Six of the eight misses were questions on fields pre-registered as acceptable to ask (DD/MM dates, "₹50 per pair", "2.25L" without ₹, "1 generator (125 kVA)"): 55/57 (96.5%) excluding them. **Release gate figure is the strict 87.3%: FAIL on coverage, PASS on zero critical silent errors and all ambiguities surfaced.** The two real misses ("on or before 20 Jan 2027" raised as a conflict; "Advance limited to 15%") became regressions F2.5 (142df4b). v2 is spent; the next estimate needs v3. Sample sizes are small (57 to 70 fields), so these are regression gates, not quality claims.
+
+## Phase 3 results — product worth showing
+
+**Compositions.** Homepage: (A) editorial split, claim left and working sample right, vs (B) centred claim with the sample as a wide worked example below. A chosen: at 1440 px both the claim and the interactive sample sit above the fold; B left the buyer panel as a tall empty box and pushed the sample below the fold (`tests/e2e/artifacts/compare/*`). Review page: (A) source beside terms vs (B) a single decision queue with the source in a drawer. A chosen on desktop; B's drawer is what phones get ("Show original request"), so both ideas ship.
+
+**System.** Tailwind tokens re-mapped in `globals.css`: warm neutral paper, ink text, one marigold accent used for evidence highlights and step numbers, serif display headings, tabular numbers. Semantic colours (emerald pass, rose fail, amber needs decision) always carry a text label. No gradients, no decorative cards on the homepage, no metrics on marketing pages.
+
+**Homepage.** "Catch costly terms before bids close." Working sample evaluated in the browser by the same `evaluateBid` the server uses: 100% upfront on ₹52 lakh fails the 30% cap; the visitor revises; ₹15,60,000 upfront, ₹36,40,000 on delivery, order price unchanged; the buyer panel shows only "3 of 3 suppliers responded". Labelled illustrative and fictional. CTAs: "Try a sample request" (`/try`, rules reader in the browser, nothing saved) and "Sign in". No pilot contact because no real destination exists. A "What Quotient does not do" list replaces unsupported claims.
+
+**Carried through.** Sign-in and sign-up (no gradient), forgot and reset password, dashboard ("What needs your action", server-computed actions with hold reasons, IST deadlines), request review, discovery (six honest data states, no pre-selection, freshness, retry, manual entry), bidding (IST date and time deadline instead of 45 s to 5 min windows; 2-minute rehearsal only for all-fictional rounds), hold card with a next step and a working action, approval ("Approve · create sandbox PO"), PO and member removal. Brand: Quotient everywhere a user reads it.
+
+**Checks** (production build, local stack): `node tests/e2e/a11y.mjs` 19/19: axe WCAG 2.1 A/AA on 12 screens (after fixing two accessible-name mismatches), visible keyboard focus, 200% zoom reflow, reduced motion, an 85-character organisation name and ₹98,76,54,321 at 390 px without overflow. `node tests/e2e/review-check.mjs` 20/20. Screenshots before and after at 390, 768 and 1440 px: `tests/e2e/artifacts/{before,after,after-manager,after-finance,release,review,a11y}` (gitignored, regenerate with the scripts).
+
+**Not done.** The supplier page repeats one finding three times on a phone (banner, rule list, assist card); clear but long. No profile edit page. Supplier view of the full RFQ document.
+
+## Phase 4 results — protect the first customer
+
+Core findings and fixes are in sora's Q4 table (A–J), summarised in [SECURITY.md](SECURITY.md). Operations, provider data flows and the pilot onboarding checklist are in [docs/operations.md](docs/operations.md). Still open and owned by a human decision: session revocation within the access-token lifetime (B), the remote TLS handshake (C), clock synchronisation across hosts (G), alerting and request tracing (I), provider spend caps, retention and deletion procedure, backup-restore rehearsal, data residency (Sydney region) and the privacy sign-off for sending closed-round supplier prices to OpenAI for insights.
 
 ---
 
