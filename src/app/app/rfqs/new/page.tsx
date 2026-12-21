@@ -28,6 +28,9 @@ export default function NewRequest() {
   return (
     <>
       <h1 className="font-display text-3xl font-semibold tracking-tight">New request</h1>
+      {process.env.NEXT_PUBLIC_QUOTIENT_ENV !== "production" && process.env.NEXT_PUBLIC_QUOTIENT_AI_PROCESSING === "synthetic" && (
+        <p role="note" className="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">Test environment: enter synthetic data only. Requests on this site are sent to OpenAI for reading. Do not paste real supplier, customer or personal information.</p>
+      )}
       <p className="mb-8 mt-1 text-sm text-slate-600">Describe the purchase. Quotient proposes the rules and shows where each came from; you confirm them before any supplier is invited.</p>
       <RequestReview
         key={`${me.user.id}:${active.orgId}`}

@@ -11,6 +11,8 @@ const nonProduction = env !== "production";
 const nextConfig: NextConfig = {
   serverExternalPackages: ["better-sqlite3"],
   poweredByHeader: false,
+  // Non-secret mode flags the UI needs (banners). Never put keys here.
+  env: { NEXT_PUBLIC_QUOTIENT_ENV: env, NEXT_PUBLIC_QUOTIENT_AI_PROCESSING: process.env.QUOTIENT_AI_PROCESSING ?? "off" },
   async headers() {
     const common = [
       { key: "X-Content-Type-Options", value: "nosniff" },
