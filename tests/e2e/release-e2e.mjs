@@ -204,7 +204,8 @@ try {
   await signIn(finance, base, "finance");
   await finance.goto(`${base}/app/approvals/${approval.id}`, { waitUntil: "networkidle0" });
   await finance.screenshot({ path: `${out}/finance-approval-390.png`, fullPage: true });
-  const [d1, d2] = await finance.evaluate(async id => Promise.all([1, 2].map(() => fetch(`/api/approvals/${id}/decision`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ decision: "APPROVE" }) }).then(async r => ({ status: r.status, body: await r.json() })))), approval.id);
+  await api(finance, "/api/me"); // primes this tab's session headers
+  const [d1, d2] = await finance.evaluate(async id => Promise.all([1, 2].map(() => fetch(`/api/approvals/${id}/decision`, { method: "POST", headers: { "content-type": "application/json", ...window.__shown }, body: JSON.stringify({ decision: "APPROVE" }) }).then(async r => ({ status: r.status, body: await r.json() })))), approval.id);
   const po1 = d1.body.order?.poNumber, po2 = d2.body.order?.poNumber;
   check("two simultaneous approvals return one PO", po1 && po1 === po2, `${d1.status}/${d2.status} ${po1} ${po2}`);
   await finance.reload({ waitUntil: "networkidle0" });
@@ -239,7 +240,9 @@ try {
   await finance.screenshot({ path: `${out}/dashboard-finance-390.png`, fullPage: true });
 
   // Cross-origin write is refused (CSRF check) even with a valid session cookie.
-  const csrf = await manager.evaluate(async () => { const r = await fetch("/api/rfqs", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); return r.status; });
+  const csrf = (await api(manager, "/api/rfqs", { method: "POST", body: "{}" })).status;
+  const noHeaders = await manager.evaluate(async () => (await fetch("/api/rfqs", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status);
+  check("a call without the shown user/org headers is refused (409)", noHeaders === 409, noHeaders);
   check("same-origin write still works (validation error, not origin error)", csrf === 422, csrf);
   const cookies = (await manager.cookies()).map(c => `${c.name}=${c.value}`).join("; ");
   const me = JSON.parse((await api(manager, "/api/me")).text);
