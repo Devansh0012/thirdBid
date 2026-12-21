@@ -8,6 +8,7 @@ import { performance } from "node:perf_hooks";
 import { z } from "zod";
 
 const require = createRequire(import.meta.url);
+const rc = "7e39e16506b4a6e739aac84f982a2c5b25bbae8c";
 const base = "92eaf7355ea370df924613be0f9af8fc03c0590d";
 const dev = "tests/eval/development.json";
 const fixedCases = "14fc5e5b749e069d68779677faf76cca2ad6cde2";
@@ -46,7 +47,7 @@ function loadExtractor(ref) {
   const { extractRequirements } = load("src/server/ai/extract");
   const { setAiParserForTests, configuredModel } = load("src/server/ai/client");
   return {
-    ...load("src/lib/contract"), configuredModel, setAiParserForTests,
+    ...load("src/lib/contract"), load, configuredModel, setAiParserForTests,
     run(text, now) {
       instant = Date.parse(now);
       return extractRequirements(text, new Date(instant));
@@ -159,7 +160,7 @@ async function liveProvider(model, ceiling, calls) {
 async function main() {
   const str = { type: "string" };
   const { values: opts } = parseArgs({ options: {
-    cases: str, out: str, "baseline-ref": str, live: { type: "boolean" }, "max-usd": str, limit: str,
+    trace: { type: "boolean" }, cases: str, out: str, "baseline-ref": str, live: { type: "boolean" }, "max-usd": str, limit: str,
   } });
   const ceiling = Number(opts["max-usd"]);
   if (opts.live && (!(ceiling > 0) || !Number.isFinite(ceiling))) throw Error("Require a positive --max-usd");
@@ -167,6 +168,13 @@ async function main() {
   const ref = opts["baseline-ref"];
   if (ref !== undefined && (ref.length < 8 || !base.startsWith(ref))) throw Error("Unsupported baseline SHA");
   process.env.NODE_ENV = "test"; // Enable the explicit parser seam. No implicit SDK calls.
+  if (opts.trace) {
+    if (Object.keys(opts).length !== 1) throw Error("Use --trace alone");
+    const { trace } = await import("./trace-extract.mjs");
+    const report = await trace(loadExtractor(rc));
+    console.log(JSON.stringify(report, null, 2));
+    return;
+  }
   const candidate = loadExtractor();
   const all = parseCases(readAt(opts.live ? fixedCases : undefined, opts.cases ?? dev), candidate);
   const limit = Number(opts.limit ?? all.length);

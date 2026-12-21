@@ -881,3 +881,29 @@ it("Q4 covers every API handler with signed-out, wrong-role and stale-org reques
   }
   expect(count).toBeGreaterThanOrEqual(36);
 });
+
+it("C6.1 traces a proposed request through explicit default acceptance, buyer edits and persisted policy", async () => {
+  const defaults = {financeApprovalRequired:true, requireWarranty:false, maxAdvancePercent:30};
+  setAiParserForTests(null);
+  try {
+    expect((await policyUpdate(request(admin,defaults))).status).toBe(200);
+    const text = "20 laptops for Pune by 29 Jan 2027, ₹65k each. No advance. GST invoice required. 3 eligible quotes.";
+    const result = await parse(request(manager,{text}));
+    expect(result.status).toBe(200);
+    const draft = await result.json();
+    expect(draft.fields).toEqual({itemDescription:"laptops",quantity:20,deliveryCity:"Pune",deliverByDate:"2027-01-29",
+      maxTotalPaise:130_000_000,maxAdvancePercent:0,requireGstInvoice:true,minEligibleSuppliers:3});
+    expect(draft.review.requireWarranty.status).toBe("unknown");
+    expect(await db().query("SELECT id FROM procurement_requests")).toEqual([]);
+    await error(await create(request(manager,{title:"Incomplete",policy:draft.fields})),422,"VALIDATION_FAILED");
+    const accepted = {...draft.fields,requireWarranty:defaults.requireWarranty,quantity:12,maxTotalPaise:12*draft.calculation.unitPaise};
+    const created = await create(request(manager,{title:"Confirmed",policy:accepted}));
+    expect(created.status).toBe(201);
+    const {id} = await created.json();
+    expect(await db().query("SELECT policy_snapshot FROM procurement_requests WHERE id=$1",[id]))
+      .toEqual([{policy_snapshot:{...accepted,maxTotalPaise:78_000_000,maxAdvancePercent:0,requireWarranty:false}}]);
+  } finally {
+    setAiParserForTests(undefined);
+    await db().query("DELETE FROM procurement_policies WHERE org_id=$1",[org]);
+  }
+});

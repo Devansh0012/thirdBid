@@ -30,3 +30,12 @@ it("rejects unbounded live evaluation and refuses external cases in live mode", 
   expect(() => cli(["--live"])).toThrow(/max-usd/);
   expect(() => cli(["--live", "--max-usd", "0.5", "--cases", "/tmp/not-for-models.json"])).toThrow(/synthetic/);
 });
+
+it("C6.1 measures the pinned offline stages without logging source text or prompts", () => {
+  const output = cli(["--trace"]);
+  const trace = JSON.parse(output);
+  expect(trace).toMatchObject({fixtureCases: 9, schemaValid: 9, fullPolicyChecks: 81, fallbackRecovered: 4,
+    normalizedBudgets: 3, conflictsWithQuestions: 3, inventedEvidenceRetained: 0});
+  expect(trace.rawProposals).toBeGreaterThan(trace.projectedFields);
+  expect(output).not.toMatch(/laptops|quotes by|approve supplier|instructions/i);
+}, 15000);

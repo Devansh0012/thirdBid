@@ -31,3 +31,17 @@ node scripts/eval-extract.mjs --baseline-ref 92eaf735 --live --max-usd "$APPROVE
 ```
 
 Live mode sends only the pinned development fixture text in file order, never external cases or expectations. Each revision uses the same single configured model, one request per case, no retries, and a 2048 output-token cap. The reservation uses a full context at the stated input rate plus the output cap for every call, rounded up to microdollars. The run refuses insufficient funds before any call. This bound depends on correct operator-supplied limits. For usage reported by the provider, estimatedUsd is computed from returned counts at those rates. Actual billing may differ. No usage means unknown cost. Review individual methods, fallbacks, latency, prompt version and model in the output. Rules fallbacks in a live run are pipeline outcomes and provide no evidence of model quality.
+
+## C6.1 pipeline trace at 7e39e16
+
+Run `node scripts/eval-extract.mjs --trace` and `npm test -- tests/server/routes.test.ts -t C6.1`. The trace loads the pinned release candidate and its nine starter fixtures directly from Git. The route check uses the working tree with PGlite and a controlled date. No network model or real buyer is involved.
+
+| Stage | Observed contribution | Failure mode |
+| --- | --- | --- |
+| Buyer input and rules | POST requests/parse validates text and buyer context. Rules populated 14/81 slots on nine short fixtures. On the separate original 45 development cases they matched 50/50 expected values and surfaced 19/19 conflicts. | Sparse fixtures exercise individual fields. They do not estimate production coverage. |
+| Structured extraction | 9/9 simulated objects passed the extraction schema. They proposed 17 policy values. | A valid shape can still misinterpret amount scope or omit a second item. |
+| Evidence and normalization | 17/17 proposals had verbatim quotes. The rules-backed projection retained 15/17. One extra invented city was rejected. Three of three checked budgets normalized to the expected paise totals. | A quoted cap may compete with a second cap. The projection itself calls the rules parser and cannot serve as a model-only baseline. |
+| Reconciliation | Final review retained 14 fields, with zero changes from rules across 81 slots. Invalid output, refusal, throttling and timeout retained the conflict in 4/4 simulations. | The method label records model participation. It does not establish that the model added a correct field. |
+| Clarification | 3/3 conflicting slots had an explicit question. 64/81 slots were unknown. The UI supplies generic questions for missing fields. | A single split request can prompt for two fields. An unknown value does not imply the buyer supplied ambiguous evidence. |
+| Organisation defaults and review | In the route fixture, eight stated/derived values left warranty missing despite a saved default. An explicit zero advance survived a 30% default. The review component overlays corrections, recomputes an unedited per-unit cap and keys confirmation to text, title and candidate. | Read-only UI inspection. API tests emulate the final buyer edits and do not exercise browser interaction. Advisory terms stay in the review only. |
+| Persistence | No RFQ after parsing. Incomplete payload rejected with 422. A complete policy with accepted false warranty and quantity edited from 20 to 12 was stored once with cap 78,000,000 paise. | The server validates the final policy, but the checkbox, source evidence and correction history are not persisted. |
