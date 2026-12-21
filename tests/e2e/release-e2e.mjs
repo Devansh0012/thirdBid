@@ -16,6 +16,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const istNow = (offsetMin = 0) => new Date(Date.now() + 330 * 60_000 + offsetMin * 60_000).toISOString();
 const delivery = istNow(60 * 24 * 21).slice(0, 10); // three weeks out
 const arrival = istNow(60 * 24 * 18).slice(0, 10);
+const RUN = Date.now().toString(36);
 const LONG = "Shri Venkateshwara Precision Engineering & Industrial Automation Solutions Private Limited";
 const api = (page, path, init = {}) => page.evaluate(async (path, init) => {
   const r = await fetch(path, { ...init, headers: { "content-type": "application/json" }, credentials: "same-origin" });
@@ -66,7 +67,7 @@ try {
     const status = await manager.evaluate(() => document.body.innerText.match(/Search not set up|No matches|Search unavailable|Live directory data|Saved directory data|Fictional demo data/)?.[0]);
     const preselected = await manager.evaluate(() => document.body.innerText.match(/(\d+) shortlisted/)?.[1] ?? "0");
     check(`${label}: discovery honest state, nothing pre-selected`, status === "Search not set up" && preselected === "0", `${status}; shortlisted ${preselected}`);
-    for (const name of [`${LONG} (${label})`, `Birch Hardware ${label}`, `Cobalt Supply ${label}`]) {
+    for (const name of [`${LONG} (${label} ${RUN})`, `Birch Hardware ${label} ${RUN}`, `Cobalt Supply ${label} ${RUN}`]) {
       await manager.type('input[placeholder="Add a supplier you know"]', name);
       await clickText(manager, "Add");
       await manager.waitForFunction(n => document.body.innerText.includes(n.slice(0, 40)), {}, name);
@@ -110,7 +111,7 @@ try {
     check(`${label}: A at 100% advance is ineligible with the 30% finding`, a1.status === 201 && a.eligibility === "INELIGIBLE" && a.findings.some(f => f.rule === "ADVANCE" && f.status === "FAIL"), a.eligibility);
     check(`${label}: B and C accepted`, b1.status === 201 && c1.status === 201);
     const reuse = await supplier(r.links[1], label, "B-again").catch(() => null);
-    if (reuse) { const t = await reuse.page.evaluate(() => document.body.innerText); check(`${label}: reused invitation link does not open B's session`, !/Birch Hardware/.test(t) || /already|used|expired/i.test(t), t.slice(0, 120)); await reuse.ctx.close(); }
+    if (reuse) { const t = await reuse.page.evaluate(() => document.body.innerText); check(`${label}: reused invitation link does not open B's session`, !t.includes(`Birch Hardware ${label} ${RUN}`) || /already|used|expired/i.test(t), t.slice(0, 120)); await reuse.ctx.close(); }
   }
 
   // Supplier A revises through the mobile UI in the ORDER round.
@@ -138,7 +139,7 @@ try {
     const dash = JSON.parse((await api(manager, "/api/dashboard")).text);
     const tied = JSON.stringify(dash, (k, v) => v).match(new RegExp(`\\{[^{}]*${id}[^{}]*\\}`, "g")) ?? [];
     const priced = tied.filter(o => /Paise|unitPrice|advancePercent|eligib/i.test(o.replace(/"eligibleCount":\d+,?|"minEligible":\d+,?/g, "")));
-    const names = [`Birch Hardware ${label}`, `Cobalt Supply ${label}`, `(${label})`].filter(n => JSON.stringify(dash).includes(n));
+    const names = [`Birch Hardware ${label} ${RUN}`, `Cobalt Supply ${label} ${RUN}`, `(${label} ${RUN})`].filter(n => JSON.stringify(dash).includes(n));
     check(`${label}: dashboard API while open has no amounts or supplier names for this round`, priced.length === 0 && names.length === 0, `objects ${tied.length}, priced ${priced.length}, names ${names.join("|") || "none"}`);
     const supB = await api(rounds[label].B.page, "/api/supplier/rfq");
     check(`${label}: supplier B cannot see A or C`, !supB.text.includes("10400000") && !supB.text.includes("11200000"), supB.status);
