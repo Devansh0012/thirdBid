@@ -10,7 +10,7 @@ import { Button, ErrorBanner, cx, inputCls } from "./ui";
  * that survives re-reads. Nothing is confirmed until every mandatory decision is resolved and the buyer
  * ticks the confirmation for exactly the text and values on screen.
  */
-type Provenance = "stated" | "derived" | "unknown" | "conflict" | "buyer_edit" | "org_default";
+type Provenance = "stated" | "derived" | "unknown" | "conflict" | "unclear" | "buyer_edit" | "org_default";
 type Correction = { source: "buyer_edit" | "org_default"; raw: string };
 type Corrections = Partial<Record<PolicyKey, Correction>>;
 type Read = { text: string; response: ParseResponse; at: string };
@@ -35,13 +35,14 @@ const TAG: Record<Provenance, [string, string]> = {
   org_default: ["Organisation default, accepted", "border-slate-300 bg-slate-100 text-slate-700"],
   unknown: ["Not stated", "border-amber-300 bg-amber-50 text-amber-900"],
   conflict: ["Conflicting", "border-rose-300 bg-rose-50 text-rose-800"],
+  unclear: ["Unclear", "border-rose-300 bg-rose-50 text-rose-800"],
 };
 const BOOL_KEYS = new Set<PolicyKey>(["requireWarranty", "requireGstInvoice"]);
 
 export function toRaw(k: PolicyKey, v: unknown): string {
   if (v === undefined || v === null) return "";
   if (BOOL_KEYS.has(k)) return v ? "yes" : "no";
-  if (k === "maxTotalPaise") return String((v as number) / 100);
+  if (k === "maxTotalPaise") return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format((v as number) / 100);
   return String(v);
 }
 export function fromRaw(k: PolicyKey, raw: string): Policy[PolicyKey] | undefined {
@@ -95,6 +96,27 @@ function SourceText({ read, review, terms, active, onPick }: { read: Read; revie
   return <p className="whitespace-pre-wrap text-[15px] leading-7 text-slate-800">{parts}</p>;
 }
 
+/**
+ * Phrases of the request that no rule or recorded term relied on, kept only when they look like requirements
+ * (numbers, model codes, brand-like words, "equivalent", "onsite", …). Greetings and filler are dropped.
+ */
+export function leftovers(text: string, spans: SourceSpan[]): string[] {
+  const covered = new Array<boolean>(text.length).fill(false);
+  for (const s of spans) if (s.start >= 0 && s.end <= text.length && text.slice(s.start, s.end) === s.quote) for (let i = s.start; i < s.end; i++) covered[i] = true;
+  const out: string[] = [];
+  const re = /[^.!?;\n—–]+/g;
+  for (let m: RegExpExecArray | null; (m = re.exec(text));) {
+    let frag = "";
+    for (let i = m.index; i < m.index + m[0].length; i++) frag += covered[i] ? " " : text[i];
+    frag = frag.replace(/\s+/g, " ").replace(/^[\s,:&+-]+|[\s,:&+-]+$/g, "").replace(/\s+,/g, ",");
+    const words = frag.split(" ").filter(w => /[a-z0-9]/i.test(w));
+    if (words.length < 2) continue;
+    const meaningful = /\d/.test(frag) || /\b(equivalent|brand|make|model|onsite|install|certified|ISI|BIS|grade|spec|colour|color|size|or similar)\b/i.test(frag) || words.slice(1).some(w => /^[A-Z][A-Za-z]+/.test(w) && !/^(I|We|Pls|Please|Hi|Thanks|Regards)$/.test(w));
+    if (meaningful) out.push(frag);
+  }
+  return out;
+}
+
 function Tag({ p }: { p: Provenance }) {
   const [label, cls] = TAG[p];
   return <span className={cx("inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-[11px] font-medium", cls)}>{label}</span>;
@@ -117,6 +139,7 @@ function Control({ k, raw, onChange, id, invalid }: { k: PolicyKey; raw: string;
   if (k === "maxTotalPaise") return <div className="flex items-center gap-2"><span className="text-slate-500" aria-hidden>₹</span><input inputMode="decimal" {...common} /></div>;
   if (k === "maxAdvancePercent") return <div className="flex items-center gap-2"><input inputMode="numeric" {...common} /><span className="text-slate-500" aria-hidden>%</span></div>;
   if (k === "quantity" || k === "minEligibleSuppliers") return <input inputMode="numeric" {...common} />;
+  if (k === "itemDescription") return <textarea {...(common as unknown as React.TextareaHTMLAttributes<HTMLTextAreaElement>)} onChange={e => onChange(e.target.value)} rows={2} maxLength={300} className={cx(inputCls, "resize-y", invalid && "border-rose-400")} />;
   return <input {...common} />;
 }
 
@@ -138,6 +161,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
   const [reopened, setReopened] = useState<PolicyKey[]>([]);
   // Fields shown as decisions for the current reading. Fixed until the next reading so nothing moves while edited.
   const [pinned, setPinned] = useState<PolicyKey[]>([]);
+  const [dismissed, setDismissed] = useState<string[]>([]);
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   const [active, setActive] = useState<PolicyKey | null>(null);
   const [editing, setEditing] = useState(true);
@@ -203,6 +227,14 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
   const confirmed = confirmedFor === fingerprint;
   const ready = !!read && !busy && !stale && open.length === 0 && check.success;
   const terms = response?.commercialTerms ?? [];
+  const unused = read ? leftovers(read.text, [...KEYS.flatMap(k => review[k].sources), ...terms.flatMap(t => t.sources ?? [])]).filter(f => !dismissed.includes(f)) : [];
+  const defaultEntries = Object.entries(defaults ?? {}).filter(([k, v]) => KEYS.includes(k as PolicyKey) && valid(k as PolicyKey, v)) as [PolicyKey, unknown][];
+  function addToSpecification(fragment: string) {
+    const current = (corrections.itemDescription?.raw ?? toRaw("itemDescription", values.itemDescription)).trim();
+    const next = (current ? `${current}; ${fragment}` : fragment).slice(0, 300);
+    setRaw("itemDescription", next);
+    setDismissed(d => [...d, fragment]);
+  }
 
   function setRaw(k: PolicyKey, raw: string, source: Correction["source"] = "buyer_edit") {
     setCorrections(c => ({ ...c, [k]: { source, raw } }));
@@ -316,6 +348,13 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
               <span>{methodNote}</span>
               <button type="button" className="font-medium text-slate-900 underline underline-offset-2 lg:hidden" onClick={() => setShowSource(s => !s)} aria-expanded={showSource}>{showSource ? "Hide original request" : "Show original request"}</button>
             </div>
+            {!sample && (
+              <p className="text-xs text-slate-600">
+                {defaultEntries.length
+                  ? <>Organisation defaults: {defaultEntries.map(([k, v]) => `${LABELS[k]} ${display(k, v)}`).join(" · ")}. Offered only where your text is silent, and never applied without your click.</>
+                  : <>Your organisation has no default rules, so nothing is filled in for you. Admins can set defaults in <Link href="/app/settings/policy" className="underline">Policy defaults</Link>.</>}
+              </p>
+            )}
             {stale && (
               <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
                 Your text changed after it was read. Read it again to update the proposals; your edits below are kept. Confirmation is paused until then.
@@ -336,7 +375,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
                       <li key={k} className={cx("rounded-lg border bg-white p-4", done ? "border-slate-200" : r.status === "conflict" ? "border-rose-300" : "border-amber-300")} onFocus={() => setActive(k)}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <p id={`field-${k}-label`} className="font-semibold">{r.question ?? response?.missingReasons?.[k] ?? QUESTIONS[k]}</p>
-                          {done ? <span className="inline-flex items-center gap-2"><span className="text-xs font-medium text-emerald-800">✓ Decided</span><Tag p={provenance(k)} /></span> : <Tag p={r.status === "conflict" ? "conflict" : "unknown"} />}
+                          {done ? <span className="inline-flex items-center gap-2"><span className="text-xs font-medium text-emerald-800">✓ Decided</span><Tag p={provenance(k)} /></span> : <Tag p={r.status === "conflict" ? (r.sources.length > 1 ? "conflict" : "unclear") : "unknown"} />}
                         </div>
                         {r.sources.length > 0 && <p className="mt-1 text-sm text-slate-700">Your text says {r.sources.map((s, i) => <span key={i}>{i > 0 && (i === r.sources.length - 1 ? " and " : ", ")}“<mark className={r.status === "conflict" ? "conflict" : "evidence"}>{s.quote}</mark>”</span>)}.</p>}
                         <div className="mt-3 flex flex-wrap items-center gap-3">
@@ -358,6 +397,24 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
               </section>
             )}
 
+            {unused.length > 0 && (
+              <section aria-labelledby="unused" className="rounded-lg border border-slate-300 bg-white p-4">
+                <h2 id="unused" className="font-semibold">Not turned into a rule</h2>
+                <p className="mt-1 text-sm text-slate-700">Quotient did not use these words from your request. Suppliers will not see them unless you add them to the item specification.</p>
+                <ul className="mt-3 space-y-2">
+                  {unused.map(f => (
+                    <li key={f} className="flex flex-col gap-2 rounded-md bg-slate-100 px-3 py-2 text-sm sm:flex-row sm:items-center sm:justify-between">
+                      <span className="text-slate-900">“{f}”</span>
+                      <span className="flex shrink-0 gap-2">
+                        <Button variant="secondary" className="h-8 px-2.5 text-xs" onClick={() => addToSpecification(f)}>Add to item specification</Button>
+                        <Button variant="ghost" className="h-8 px-2 text-xs" onClick={() => setDismissed(d => [...d, f])}>Not needed</Button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+
             <section aria-labelledby="rules">
               <h2 id="rules" className="font-display text-xl font-semibold">Rules every quote must meet</h2>
               <p className="mt-1 text-sm text-slate-600">Suppliers see these rules. Quotient checks every quote against them automatically.</p>
@@ -375,6 +432,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
                         </div>
                         <div className="min-w-0">
                           <Control k={k} id={`field-${k}`} raw={raw} onChange={v => setRaw(k, v)} invalid={!valid(k, fromRaw(k, raw))} />
+                          {k === "itemDescription" && <p className="mt-1 text-xs text-slate-600">Suppliers must confirm they supply exactly this. Add model, size, brand or “or equivalent” here.</p>}
                           {showCalc && <p className="num mt-1 text-sm text-slate-800">{values.quantity as number} × {formatINR(calc.unitPaise)} = <b>{formatINR(values.maxTotalPaise as number)}</b></p>}
                           {k === "maxTotalPaise" && valid(k, values[k]) && <p className="num mt-1 text-xs text-slate-600">Quotes at or below {formatINR(values[k] as number)}, including tax and delivery, pass this rule.</p>}
                           {review[k].sources.length > 0 && provenance(k) !== "buyer_edit" && <p className="mt-1 truncate text-xs text-slate-600">Source: {review[k].sources.map(s => `“${s.quote}”`).join(" + ")}</p>}
