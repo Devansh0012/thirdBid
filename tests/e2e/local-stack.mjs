@@ -33,9 +33,7 @@ if (fresh) {
     CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT NULL::uuid $$;
     CREATE PUBLICATION supabase_realtime;`);
 }
-execFileSync(process.execPath, [join(root, "scripts/migrate.mjs")], { env: { ...process.env, DATABASE_URL: url }, stdio: "inherit" });
 const secret = "local-secret-" + randomBytes(16).toString("hex");
-const auth = await startLocalAuth({ port: authPort, pool, secret });
 const env = {
   NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${authPort}`,
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "local-publishable-key",
@@ -49,6 +47,9 @@ const env = {
   QUOTIENT_ENV: "demo",
   IDEMPOTENCY_ENC_KEY: randomBytes(32).toString("base64"),
 };
+// Migrations validate the whole environment, so run them with the same demo environment the app gets.
+execFileSync(process.execPath, [join(root, "scripts/migrate.mjs")], { env: { ...process.env, ...env }, stdio: "inherit" });
+const auth = await startLocalAuth({ port: authPort, pool, secret });
 writeFileSync(join(dir, "env"), Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n", { mode: 0o600 });
 console.log(`Local stack ready. Postgres :${pgPort}, auth stand-in :${authPort}. Env file: .local-stack/env (auth users reset on restart: run with --fresh).`);
 const stop = async () => { auth.server.close(); await pool.end(); await server.stop(); process.exit(0); };
