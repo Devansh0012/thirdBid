@@ -1,11 +1,11 @@
 // Evaluation only. No parseRequest, projection or agreement with rule predictions.
 import { z } from "zod";
 import { PolicySchema, type ParseResponse, type PolicyKey, type FieldReview } from "../src/lib/contract";
-import { ExtractionSchema, instructions, amountToPaise } from "../src/server/ai/extract";
+import { ExtractionSchema, normalizeEvidence, instructions, amountToPaise } from "../src/server/ai/extract";
 import { todayIST, resolveRelativeDate } from "../src/server/india-date";
 import { EXTRACTION_TIMEOUT_MS, structured } from "../src/server/ai/client";
 
-const schema = ExtractionSchema.extend({
+export const schema = ExtractionSchema.extend({
   clarificationQuestions:z.array(z.object({
     field:PolicySchema.keyof(),question:z.string().min(1).max(200),conflict:z.boolean(),
   })).max(9),
@@ -25,7 +25,8 @@ export async function modelOnly(text:string,now:Date):Promise<ParseResponse> {
   const r:ParseResponse={fields:{},evidence:{},questions:[],missing:keys,method:"model"};
   if (!response.ok) return {...r,ai:null,fallbackReason:response.status===429?"rate_limit":response.reason};
   const x=response.data;
-  r.ai={model:response.model,generatedAt:now.toISOString(),promptVersion:"review-v3-labelled"};
+  normalizeEvidence(x,text);
+  r.ai={model:response.model,generatedAt:now.toISOString(),promptVersion:"review-v4-labelled"};
   const review=r.review=Object.fromEntries<FieldReview>(keys.map(k=>[k,{status:"unknown",sources:[]}])) as NonNullable<ParseResponse["review"]>;
   const present=(quote:string)=>!!quote.trim() && text.includes(quote);
   function put(k:PolicyKey,value:unknown,quote:string) {

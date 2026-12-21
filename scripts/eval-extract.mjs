@@ -93,7 +93,7 @@ function score(cases, rows) {
   let complete=0, recovered=0, questions=0, knownNano=0, knownRequests=0;
   const field=k=>totals.perField[k]??={correct:0,expected:0,missed:0,wrong:0,unsupportedAutofills:0};
   const totals = {
-    providerFailures:0,criticalSilentErrors:0,ledgerDebitUsd:0,cases: cases.length, correct: 0, expected: 0, missed: 0, wrong: 0, unsupportedAutofills: 0,
+    evidenceProposals:0,unverifiableEvidence:0,providerFailures:0,criticalSilentErrors:0,ledgerDebitUsd:0,cases: cases.length, correct: 0, expected: 0, missed: 0, wrong: 0, unsupportedAutofills: 0,
     conflictsCaught: 0, conflictsExpected: 0, unnecessaryQuestions: 0, termsFound: 0, termsExpected: 0,
     categories: {}, perField: {}, methods: {}, latencyMs: 0,
   };
@@ -119,6 +119,8 @@ function score(cases, rows) {
     totals.criticalSilentErrors+=Object.keys(row.fields).filter(k=>
       norm(row.fields[k])!==norm(c.expected[k]) && !row.review?.[k]?.question).length;
     questions+=row.questions.length;
+    totals.evidenceProposals+=row.evidenceProposals??0;
+    totals.unverifiableEvidence+=row.unverifiableEvidence??0;
     if (row.model && row.fallbackReason) {
       totals.providerFailures++;
       if (row.method==="rules") recovered++;
@@ -156,6 +158,7 @@ function score(cases, rows) {
   totals.unnecessaryQuestionRate=ratio(totals.unnecessaryQuestions,questions);
   totals.criticalSilentRate=ratio(totals.criticalSilentErrors,totals.precision.denominator);
   totals.unsupportedRate=ratio(totals.unsupportedAutofills,totals.precision.denominator);
+  totals.unverifiableEvidenceRate=ratio(totals.unverifiableEvidence,totals.evidenceProposals);
   totals.providerRecovery=ratio(recovered,totals.providerFailures);
   totals.measuredCosts=ratio(knownRequests,cases.length);
   totals.costPerRequestUsd=knownRequests===cases.length ? knownNano/1e9/knownRequests : null;
@@ -165,7 +168,7 @@ function score(cases, rows) {
   return totals;
 }
 
-function liveProvider(pipeline, ceiling) {
+function liveProvider(pipeline, ceiling,mode) {
   const key = process.env.OPENAI_EVAL_API_KEY;
   if (!key || key === process.env.OPENAI_API_KEY) throw Error("Require a dedicated OPENAI_EVAL_API_KEY");
   const book = pipeline.load("scripts/eval-ledger").evalLedger(ceiling);
@@ -173,7 +176,14 @@ function liveProvider(pipeline, ceiling) {
   return stats => {
     const parser = budgetedParser(key, book, stats);
     return async args => {
-      try { return await parser(args); }
+      try {
+        const result=await parser(args);
+        const {ExtractionSchema,evidenceCounts}=pipeline.load("src/server/ai/extract");
+        const schema="CD".includes(mode)?pipeline.load("scripts/eval-model").schema:ExtractionSchema;
+        const parsed=schema.safeParse(result.output_parsed);
+        if (parsed.success) Object.assign(stats,evidenceCounts(parsed.data,args.input));
+        return result;
+      }
       catch (error) {
         if (!stats.settled) stats.blocked = true;
         throw error;
@@ -233,7 +243,7 @@ async function main() {
   const cases = all.slice(0, limit);
   const runs = ref ? { baseline: loadExtractor(baseline), candidate } : { candidate };
   const model = candidate.configuredModel();
-  const provider = opts.live ? liveProvider(candidate, ceiling) : null;
+  const provider = opts.live ? liveProvider(candidate, ceiling,mode) : null;
   const result = { mode: provider ? "live" : "offline", experiment:mode, baselineRef: baseline || (mode==="A"?rc:null), summary: {} };
   for (const [name, pipeline] of Object.entries(runs)) {
     const rows = result[name] = [];
@@ -248,7 +258,7 @@ async function main() {
         id: c.id, fields: r.fields, review: r.review ?? null, questions: r.questions,
         commercialTerms: r.commercialTerms ?? [], method: "CD".includes(mode) && r.fallbackReason ? "failed" : r.method, fallbackReason: r.fallbackReason ?? null,
         latencyMs: performance.now() - start, model: provider ? model : null,
-        promptVersion: provider ? (r.ai?.promptVersion ?? ("CD".includes(mode)?"review-v3-labelled":"review-v3")) : null,
+        promptVersion: provider ? (r.ai?.promptVersion ?? ("CD".includes(mode)?"review-v4-labelled":"review-v4")) : null,
         ...stats,
       });
     }

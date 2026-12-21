@@ -423,3 +423,29 @@ it("F6.1 limits both app and isolated model-only extraction to 20 seconds",async
   await modelOnly("12 chairs",new Date());
   expect(deadlines).toEqual([20000,20000]);
 });
+
+it.each(['"42 bamboo trays"','“42 bamboo trays”','‘42 bamboo trays’',"42 bamboo trays.",'“42 bamboo trays.”',' "42 bamboo trays". '])(
+  "F6.3 verifies literal evidence under one wrapper %s",async evidence=>{
+    const {modelOnly}=await import("../../scripts/eval-model");
+    const text="Our canteen has requested exactly 42 bamboo trays for Pune";
+    setAiParserForTests(async()=>({output_parsed:{...starters[8]!.model,item:{name:"bamboo trays",evidence},
+      quantity:{value:42,unit:"trays",evidence},deliveryCity:{value:"Pune",evidence:'“Pune”'}}}));
+    for (const run of [modelOnly,extractRequirements]) {
+      const r=await run(text,new Date());
+      expect(r.fields).toEqual({quantity:42,itemDescription:"bamboo trays",deliveryCity:"Pune"});
+      const s=r.review?.quantity.sources[0]!;
+      expect(s.quote).toBe("42 bamboo trays");
+      expect(text.slice(s.start,s.end)).toBe(s.quote);
+    }
+  });
+it("F6.3 counts missing evidence and rejects nested or altered quotations",async()=>{
+  const {evidenceCounts}=await import("@/server/ai/extract");
+  const text="42 bamboo trays in Pune";
+  const x={...starters[8]!.model,item:{name:"bamboo trays",evidence:'"42 bamboo trays"'},
+    quantity:{value:42,unit:"trays",evidence:'“42  bamboo trays”'},
+    deliveryCity:{value:"Pune",evidence:'“"Pune"”'}};
+  expect(evidenceCounts(x,text)).toEqual({evidenceProposals:3,unverifiableEvidence:2});
+  const {modelOnly}=await import("../../scripts/eval-model");
+  setAiParserForTests(async()=>({output_parsed:x}));
+  expect((await modelOnly(text,new Date())).fields).toEqual({itemDescription:"bamboo trays"});
+});
