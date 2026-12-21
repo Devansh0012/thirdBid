@@ -4,7 +4,7 @@ import { SUPPLIER_COOKIE, type BidFields, type BidSubmission, type BidVersion, t
 import { db, digest, token, type Sql } from "./db";
 import { audit, notify, rfqLink } from "./events";
 import { evaluateBid } from "./evaluator";
-import { fail, sessionResponse } from "./http";
+import { checkOrigin, fail, rateLimit, sessionResponse } from "./http";
 import { documentSelect, orderDocument, orders, orderFromJson, orderSelect } from "./orders";
 import { lockRound, round, roundColumns, type Round } from "./rfqs";
 
@@ -12,6 +12,9 @@ type Invite = { id:string; request_id:string; expires_at:Date; redeemed_at:Date|
 type Session = { invitationId:string; orgId:string; rfqId:string; supplierId:string; name:string };
 
 export function redeem(request: NextRequest, value: string) {
+  checkOrigin(request);
+  rateLimit("allRedemptions", "process");
+  rateLimit("redeem", digest(value));
   return db().tx(async sql => {
     const [invite] = await sql.query<Invite>(`SELECT id,request_id,expires_at,redeemed_at FROM supplier_invitations
       WHERE token_digest=$1 FOR UPDATE`,[digest(value)]);
@@ -34,6 +37,7 @@ export function checkScope(value: unknown) {
 }
 
 function sessionToken(request: NextRequest) {
+  checkOrigin(request);
   checkScope(Object.fromEntries(request.nextUrl.searchParams));
   const value = request.cookies.get(SUPPLIER_COOKIE)?.value;
   if (!value) fail("UNAUTHENTICATED","Redeem an invitation first.");
@@ -107,6 +111,7 @@ export async function supplierOrderDocument(request: NextRequest) {
 export function submitBid(request: NextRequest, input: BidSubmission): Promise<BidVersion> {
   return db().tx(async sql => {
     const s = await lockSupplier(sql,request);
+    rateLimit("bid", s.invitationId);
     await lockRound(sql,s.rfqId,s.orgId);
     const now = new Date();
     const rfq = await round(sql,s.rfqId,s.orgId,now);

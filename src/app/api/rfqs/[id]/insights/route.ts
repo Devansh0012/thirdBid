@@ -3,12 +3,13 @@ import type { RfqInsights } from "@/lib/contract";
 import { generateInsights, hashOf, insightFacts, loadArtifact, saveArtifact } from "@/server/ai/documents";
 import { requireBuyer } from "@/server/buyer";
 import { buyerView } from "@/server/comparison";
-import { fail, withErrors, type RfqContext } from "@/server/http";
+import { rateLimit, fail, withErrors, type RfqContext } from "@/server/http";
 
 /** AI comparison + decision summary for a closed round. Cached per exact facts. */
 export function GET(request: NextRequest, context: RfqContext) {
   return withErrors(async () => {
     const buyer = await requireBuyer(request, "rfq.read");
+    rateLimit("generate", buyer.userId);
     const { id } = await context.params;
     const view = await buyerView(id, request);
     if (view.state !== "CLOSED" && view.state !== "ORDERED") fail("RFQ_NOT_CLOSED", "Insights are available after bidding closes.");

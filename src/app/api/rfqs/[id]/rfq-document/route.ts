@@ -3,10 +3,11 @@ import type { RfqDocument } from "@/lib/contract";
 import { generateRfqDocument, hashOf, loadArtifact, saveArtifact } from "@/server/ai/documents";
 import { requireBuyer } from "@/server/buyer";
 import { buyerView } from "@/server/comparison";
-import { withErrors, type RfqContext } from "@/server/http";
+import { rateLimit, withErrors, type RfqContext } from "@/server/http";
 
 async function load(request: NextRequest, context: RfqContext, generate: boolean) {
   const buyer = await requireBuyer(request, generate ? "rfq.write" : "rfq.read");
+  if (generate) rateLimit("generate", buyer.userId);
   const { id } = await context.params;
   const view = await buyerView(id, request);
   const inputHash = hashOf({ title: view.title, policy: view.policy, closesAt: view.closesAt });

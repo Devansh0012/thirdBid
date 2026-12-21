@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { ACTIVE_ORG_COOKIE, PERMISSIONS, can, type Membership, type MeResponse, type Permission, type Policy } from "@/lib/contract";
 import { createClient } from "@/lib/supabase/server";
 import { db, type Sql } from "./db";
-import { fail, sessionResponse } from "./http";
+import { checkOrigin, fail, sessionResponse } from "./http";
 
 type Identity = MeResponse["user"];
 export type Buyer = Pick<Membership, "orgId" | "role"> & { userId: string };
@@ -28,6 +28,7 @@ async function verified(): Promise<Identity | null> {
 }
 
 export async function identity(request: NextRequest) {
+  checkOrigin(request);
   const user = await (resolver ? resolver(request) : verified());
   if (!user) fail("UNAUTHENTICATED", "Sign in with a verified email address.");
   return user;

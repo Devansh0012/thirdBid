@@ -675,3 +675,54 @@ it("Q4 accepts one concurrent revision and treats the other as stale", async () 
   await error(responses.find(r => r.status === 409)!,409,"STALE_REVISION");
   expect((await (await own(request(session))).json()).versions.map((v: BidReceipt) => v.revision)).toEqual([1,2]);
 });
+
+import { POST as parse } from "@/app/api/requests/parse/route";
+import { GET as candidates } from "@/app/api/rfqs/[id]/candidates/route";
+import { setAiParserForTests } from "@/server/ai/client";
+
+it("Q4 blocks cross-origin browser requests before buyer, redemption and supplier writes", async () => {
+  const round = await setup();
+  const session = await round.login(0);
+  const cases: Record<string,string>[] = [{ origin: "https://different.example" }, { "sec-fetch-site": "same-site" }, { origin: "null" }];
+  for (const headers of cases) {
+    const unsafe = (cookie: string, data: object) => new NextRequest("http://localhost/api/test", {
+      method: "POST", headers: { ...headers, cookie }, body: JSON.stringify(data),
+    });
+    await error(await create(unsafe(manager, { title: "Blocked", policy })),403,"FORBIDDEN");
+    await error(await submit(unsafe(session, { ...bid, expectedRevision: 0 })),403,"FORBIDDEN");
+    await error(await redeem(unsafe("", { token: round.invitations[1]!.token })),403,"FORBIDDEN");
+  }
+  expect((await (await own(request(session))).json()).versions).toEqual([]);
+  const safe = new NextRequest("http://localhost/api/test", { method: "POST",
+    headers: { cookie: manager, origin: "http://localhost", "sec-fetch-site": "same-origin" },
+    body: JSON.stringify({ title: "Allowed", policy }) });
+  expect((await create(safe)).status).toBe(201);
+});
+
+it("Q4 bounds parse and candidate use per buyer with recovery", async () => {
+  const round = await draft();
+  setAiParserForTests(null);
+  try {
+    const run = (actor = manager) => parse(request(actor, { text: "12 chairs" }));
+    for (let i=0; i<12; i++) expect((await run()).status).toBe(200);
+    await error(await run(),429,"RATE_LIMITED");
+    expect((await run(admin)).status).toBe(200);
+    const find = () => candidates(request(manager), round.context);
+    for (let i=0; i<20; i++) expect((await find()).status).toBe(200);
+    await error(await find(),429,"RATE_LIMITED");
+    vi.setSystemTime(Date.now()+60000);
+    expect((await run()).status).toBe(200);
+  } finally { setAiParserForTests(undefined); }
+});
+
+it("Q4 bounds repeated redemption and stale writes per invitation without blocking peers", async () => {
+  const round = await setup();
+  const expired = randomUUID();
+  for (let i=0; i<10; i++) expect((await redeem(request("", { token: expired }))).status).toBe(403);
+  await error(await redeem(request("", { token: expired })),429,"RATE_LIMITED");
+  const a = await round.login(0), b = await round.login(1);
+  const stale = () => submit(request(a, { ...bid, expectedRevision: 1 }));
+  for (let i=0; i<20; i++) expect((await stale()).status).toBe(409);
+  await error(await stale(),429,"RATE_LIMITED");
+  expect((await offer(b,0)).revision).toBe(1);
+});

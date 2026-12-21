@@ -50,3 +50,36 @@ export function sessionResponse(request: NextRequest, name: string, value: strin
   });
   return response;
 }
+
+/** Check browser evidence before resolving either buyer or supplier credentials.
+ * Clients without browser headers still need the normal authentication checks. */
+export function checkOrigin(request: NextRequest) {
+  const site = request.headers.get("sec-fetch-site");
+  const origin = request.headers.get("origin");
+  const host = request.headers.get("host") ?? request.nextUrl.host;
+  const same = request.nextUrl.protocol + "//" + host;
+  if ((site && site !== "same-origin" && !(site === "none" && request.method === "GET"))
+      || (origin !== null && origin !== same)) {
+    fail("FORBIDDEN", "Use the application from the same origin.");
+  }
+}
+
+// Single-process backstop. Deployments need shared limits at a trusted edge.
+const perMinute = { parse: 12, discovery: 20, generate: 20, memberInvite: 20,
+  redeem: 10, allRedemptions: 240, bid: 20 } as const;
+const attempts = new Map<string, { start: number; count: number }>();
+export function rateLimit(action: keyof typeof perMinute, subject: string) {
+  const now = Date.now();
+  const key = action + ":" + subject;
+  const current = attempts.get(key);
+  if (current && now - current.start < 60000) {
+    if (current.count >= perMinute[action]) fail("RATE_LIMITED", "Too many requests. Try again in a minute.");
+    current.count++;
+    return;
+  }
+  if (attempts.size >= 10000) {
+    for (const [k, v] of attempts) if (now - v.start >= 60000) attempts.delete(k);
+    if (attempts.size >= 10000) fail("RATE_LIMITED", "Too many requests. Try again in a minute.");
+  }
+  attempts.set(key, { start: now, count: 1 });
+}
