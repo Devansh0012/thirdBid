@@ -60,6 +60,15 @@ export function display(k: PolicyKey, v: unknown): string {
   if (k === "deliverByDate") return formatDate(v as string);
   return String(v);
 }
+/** A stored reading is trusted only if every field has a known status and well-formed sources. */
+function validReview(r: unknown): boolean {
+  if (!r || typeof r !== "object") return false;
+  return KEYS.every(k => {
+    const f = (r as Record<string, FieldReview | undefined>)[k];
+    return !!f && ["stated", "derived", "unknown", "conflict"].includes(f.status) && Array.isArray(f.sources)
+      && f.sources.every(x => x && typeof x.quote === "string" && Number.isInteger(x.start) && Number.isInteger(x.end));
+  });
+}
 const valid = (k: PolicyKey, v: unknown) => v !== undefined && PolicySchema.shape[k].safeParse(v).success;
 const emptyReview = (): Record<PolicyKey, FieldReview> => Object.fromEntries<FieldReview>(KEYS.map(k => [k, { status: "unknown", sources: [] }])) as Record<PolicyKey, FieldReview>;
 
@@ -148,7 +157,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
       const okCorrections = (c: unknown): c is Corrections => !!c && typeof c === "object" && Object.entries(c as object).every(([k, v]) =>
         KEYS.includes(k as PolicyKey) && !!v && typeof v === "object" && typeof (v as Correction).raw === "string" && ["buyer_edit", "org_default"].includes((v as Correction).source));
       const ok = d && d.v === 2 && typeof d.text === "string" && typeof d.title === "string" && okCorrections(d.corrections) && isKeys(d.reopened) && isKeys(d.pinned)
-        && !!d.proposals && typeof d.proposals === "object" && (d.read === null || (typeof d.read?.text === "string" && typeof d.read?.response?.fields === "object"));
+        && !!d.proposals && typeof d.proposals === "object" && (d.read === null || (typeof d.read?.text === "string" && typeof d.read?.response?.fields === "object" && validReview(d.read.response.review)));
       if (d && ok) { setText(d.text); setTitle(d.title); setCorrections(d.corrections); setRead(d.read); setEditing(!d.read); setReopened(d.reopened); setPinned(d.pinned); setProposals(d.proposals); }
       // An older or damaged draft keeps only its text; nothing in it may count as reviewed.
       else if (d) { sessionStorage.removeItem(draftKey); if (typeof (d as { text?: unknown }).text === "string") setText((d as { text: string }).text); }

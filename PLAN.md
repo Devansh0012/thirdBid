@@ -43,7 +43,7 @@ Public brand **Quotient**. Repository, auth identifiers, DB names, cookie names 
 | U-design | gino | — | Homepage + review page, two compositions each, chosen one carried through the app | DONE (Phase 3 results) |
 | Q4 | sora | Q3 | Tenant isolation, roles, invites, deadlines, races, TLS, CSRF, rate limits, logging | DONE with open items B, C(remote), G(clock), I(alerting): 0e1f4df, c6272f7, 2363436, 1e10649, 8ac9e09 |
 | OPS | gino | — | Operations and pilot onboarding checklist | DONE: [docs/operations.md](docs/operations.md) |
-| R5 | sora | REL | Independent read-only review of the combined SHA | DONE: R5 (13 findings) on e0ff7c5, R5b (9 findings) on 20573df, all fixed; R5c final check on 8c34cef |
+| R5 | sora | REL | Independent read-only review of the combined SHA | DONE: R5 (13 findings) on e0ff7c5, R5b (9) on 20573df, R5c on 8c34cef "no blocking findings" plus 2 medium residuals, fixed (draft review validation, open-round eligibleCount leak control) |
 | C5.1 / C5.2 | sora | R5 | Session/org precondition headers; absolute `closesAt` | DONE: 2c48161 (picked 95563af), 0cb30e6 |
 | REL | gino | all | Combined SHA review, checks, browser E2E, go/no-go | DONE (Phase 5 below) |
 
@@ -139,6 +139,7 @@ Core findings and fixes are in sora's Q4 table (A–J), summarised in [SECURITY.
 | Cross-tab organisation switch | `node tests/e2e/cross-tab.mjs` | 5/5 |
 | OpenAI outage (503), rate limit (429), recovery, Quotient's own 429 | `node tests/e2e/fake-openai.mjs` + app with `OPENAI_BASE_URL` → `node tests/e2e/provider-failure.mjs` | 6/6 (local fake provider, not OpenAI) |
 | Review page behaviour, both widths | `node tests/e2e/review-check.mjs` | 25/25 |
+| Damaged or pre-fix drafts restore safely | `node tests/e2e/draft-restore.mjs` | 3/3 |
 | Accessibility and layout | `node tests/e2e/a11y.mjs` | 19/19 |
 | Extraction regression gate, locked v2 | `npm run eval:extract` + `tests/e2e/score-holdouts.mjs` | critical silent errors 0; coverage 87.3% (gate FAIL); ambiguities 4/5 |
 

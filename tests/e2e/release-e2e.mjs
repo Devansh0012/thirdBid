@@ -30,11 +30,11 @@ const api = (page, path, init = {}) => page.evaluate(async (path, init) => {
 /** Every object anywhere in a JSON value. */
 const objects = v => v && typeof v === "object" ? [v, ...Object.values(v).flatMap(objects)] : [];
 const SENSITIVE = /paise|price|advance|eligib|finding|supplier|revision|bid|result|latest|decision|total/i;
-const ALLOWED = new Set(["eligibleCount", "minEligible"]);
+const ALLOWED = new Set(["minEligible"]); // an eligible-quote count on an open round would itself leak
 /** Keys anywhere under an object tied to an open round that could carry quote data. */
 const leakyKeys = o => objects(o).flatMap(x => Object.keys(x)).filter(k => SENSITIVE.test(k) && !ALLOWED.has(k));
 // Negative controls: the checker must catch a nested leak and a direct one.
-if (!leakyKeys({ id: "x", results: [{ latest: { totalPaise: 1 } }] }).length || !leakyKeys({ rfqId: "x", unitPricePaise: 1 }).length) throw new Error("Leak checker is broken");
+if (!leakyKeys({ id: "x", results: [{ latest: { totalPaise: 1 } }] }).length || !leakyKeys({ rfqId: "x", unitPricePaise: 1 }).length || !leakyKeys({ id: "x", eligibleCount: 2 }).length) throw new Error("Leak checker is broken");
 const clickText = (page, t) => page.evaluate(t => { const b = [...document.querySelectorAll("button")].find(b => b.textContent.trim().startsWith(t) && !b.disabled); b?.click(); return !!b; }, t);
 
 const browser = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox"] });
