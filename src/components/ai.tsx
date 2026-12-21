@@ -5,9 +5,18 @@ import { api } from "@/lib/api-client";
 import type { AiMeta, CandidateV3, DataStatus, EnrichResponse, RfqDocument, RfqInsights, SupplierAssist } from "@/lib/contract";
 import { formatDate, formatINR, formatIST, formatLakh } from "@/lib/format";
 
-export function DataStatusBadge({ status }: { status: DataStatus }) {
-  const style = { LIVE: "bg-emerald-100 text-emerald-800", CACHED: "bg-sky-100 text-sky-800", DEMO: "bg-amber-100 text-amber-800" }[status];
-  return <span className={cx("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold tracking-wide", style)}>{status === "LIVE" && <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />}{status}</span>;
+const STATUS: Record<DataStatus, [string, string]> = {
+  LIVE: ["Live directory data", "border-emerald-300 bg-emerald-50 text-emerald-900"],
+  CACHED: ["Saved directory data", "border-slate-300 bg-white text-slate-800"],
+  DEMO: ["Fictional demo data", "border-amber-300 bg-amber-50 text-amber-900"],
+  UNAVAILABLE: ["Search unavailable", "border-rose-300 bg-rose-50 text-rose-800"],
+  EMPTY: ["No matches", "border-slate-300 bg-white text-slate-800"],
+  NOT_CONFIGURED: ["Search not set up", "border-slate-300 bg-white text-slate-800"],
+};
+export function DataStatusBadge({ status, cacheAgeSeconds }: { status: DataStatus; cacheAgeSeconds?: number }) {
+  const [label, style] = STATUS[status];
+  const age = status === "CACHED" && cacheAgeSeconds !== undefined ? ` · ${cacheAgeSeconds < 3600 ? `${Math.max(1, Math.round(cacheAgeSeconds / 60))} min` : `${Math.round(cacheAgeSeconds / 3600)} h`} old` : "";
+  return <span className={cx("inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold", style)}>{label}{age}</span>;
 }
 
 export function AiBadge({ ai, fallback = "Standard text" }: { ai: AiMeta | undefined; fallback?: string }) {
@@ -27,7 +36,7 @@ export function CandidateCard({ c, rfqId, selected, onToggle }: { c: CandidateV3
     setOpen(true);
     if (details || !c.crustdataId) return;
     setLoading(true);
-    try { setDetails(await api.enrich(rfqId, c.crustdataId)); } catch (e) { setDetails({ status: "DEMO", fetchedAt: new Date().toISOString(), company: null, contacts: [], contactNote: (e as Error).message }); } finally { setLoading(false); }
+    try { setDetails(await api.enrich(rfqId, c.crustdataId)); } catch (e) { setDetails({ status: "UNAVAILABLE", fetchedAt: new Date().toISOString(), company: null, contacts: [], contactNote: (e as Error).message }); } finally { setLoading(false); }
   }
   const co = details?.company;
   const email = co?.companyEmail ?? c.companyEmail, phone = co?.companyPhone ?? c.companyPhone;

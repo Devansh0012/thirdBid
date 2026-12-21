@@ -140,13 +140,14 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
 
   return (
     <>
-      <Card title="3 · Choose suppliers to invite" action={cands && <span className="flex items-center gap-2"><DataStatusBadge status={cands.status} /><Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => runSearch(true)} disabled={searching}>{searching ? "Searching…" : "↻ Refresh"}</Button></span>}>
+      <Card title="3 · Choose suppliers to invite" action={cands && <span className="flex items-center gap-2"><DataStatusBadge status={cands.status} cacheAgeSeconds={cands.cacheAgeSeconds} />{cands.status !== "NOT_CONFIGURED" && cands.status !== "DEMO" && <Button variant="ghost" className="px-2 py-1 text-xs" onClick={() => runSearch(true)} disabled={searching}>{searching ? "Searching…" : cands.status === "UNAVAILABLE" ? "Retry search" : "Search again"}</Button>}</span>}>
         {cands && (
           <div className="mb-3 space-y-1 text-xs text-slate-500">
             <p>{cands.label}</p>
             <p>Search: “{cands.query.searchQuery}”{cands.query.industries.length ? ` · industries: ${cands.query.industries.join(", ")}` : ""} · {cands.query.generatedBy === "model" ? "query written by AI" : "rule-based query"} {cands.ai && <AiBadge ai={cands.ai} />}</p>
-            {cands.errors.length > 0 && <p className="text-amber-700">Provider: {cands.errors.join("; ")}</p>}
-            {cands.status !== "DEMO" && <p>Real companies from a directory. Quotient never contacts them, and selected suppliers receive only a private link that you send yourself.</p>}
+            {(cands.status === "LIVE" || cands.status === "CACHED") && <p>Real companies from a directory, found {formatIST(cands.fetchedAt)}. A listing does not prove stock, authorisation or reliability. Quotient never contacts them; you send each private link yourself.</p>}
+            {cands.status === "DEMO" && <p className="font-medium text-amber-900">Rehearsal mode: these suppliers are fictional. Never use them for a real purchase.</p>}
+            {(cands.status === "UNAVAILABLE" || cands.status === "EMPTY" || cands.status === "NOT_CONFIGURED") && <p className="text-slate-800">Add the suppliers you want to invite below.{cands.retryable ? " You can also retry the search." : ""}</p>}
           </div>
         )}
         {(!cands || searching) && !error && <p className="text-sm text-slate-500">{cands ? "Refreshing…" : "Finding candidates…"}</p>}

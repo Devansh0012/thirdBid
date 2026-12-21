@@ -115,7 +115,7 @@ export default function ApprovalDetail() {
               ) : (
                 <div className="space-y-3">
                   <textarea className={inputCls} rows={3} aria-label="Decision comment" placeholder="Comment (required to reject or ask a question)" value={comment} onChange={(e) => setComment(e.target.value)} maxLength={500} />
-                  <Button className="w-full" onClick={() => decide("APPROVE")} disabled={!!busy}>{busy === "APPROVE" ? "Approving…" : "Approve and issue PO"}</Button>
+                  <Button className="w-full" onClick={() => decide("APPROVE")} disabled={!!busy}>{busy === "APPROVE" ? "Approving…" : "Approve · create sandbox PO"}</Button>
                   <div className="grid grid-cols-2 gap-2">
                     <Button variant="secondary" onClick={() => decide("CLARIFY")} disabled={!!busy}>{busy === "CLARIFY" ? "Sending…" : "Ask a question"}</Button>
                     <Button variant="secondary" className="text-rose-700" onClick={() => decide("REJECT")} disabled={!!busy}>{busy === "REJECT" ? "Rejecting…" : "Reject"}</Button>
