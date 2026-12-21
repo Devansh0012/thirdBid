@@ -1,4 +1,34 @@
-# PLAN — Quotient pilot hardening (from 21 Dec 2026)
+# PLAN — Quotient cycle 2: supervised commercial pilot readiness (from 21 Dec 2026)
+
+**Baseline (preserved).** Verified local RC `pilot/experience` @ `7e39e16` (tag `rc-pilot-2026-12-21`). `pilot/experience` and `pilot/core` are never reset, rebased or deleted. Cycle 2 branches start from the same commit: gino `cycle2/experience` (`~/Desktop/quotient-lead`), sora `cycle2/core` (`~/Desktop/quotient-core`). Ownership as in cycle 1 (below). No push, merge, deploy or production change.
+
+**Owner decisions (21 Dec 2026).**
+- OpenAI direct, server-side. Primary `gpt-5.4-mini`, comparison `gpt-5.4`, both from env. Evaluation budget **$10 total**, synthetic requests only, only with a dedicated evaluation key, behind a verified cumulative spend guard. Future app budget $25/month. `store: false`. No raw requests, secrets or sensitive data in logs. **No supplier quotations, prices, confidential documents or personal information to any LLM.** Evaluation and selection stay deterministic. Customer-data processing is off unless explicitly enabled.
+- 87% extraction coverage is not accepted: new extraction cycle against ≥95% on stated supported fields, zero observed critical silent errors, all critical ambiguities surfaced, no safety regression.
+- Staging Supabase: new dedicated project in Mumbai (ap-south-1). The Sydney project is never modified.
+- Server-side session revocation with appropriate JWT lifetime and expiry.
+- Crustdata: verification prepared with controlled searches; **no paid credits** until a separate budget is approved. Fictional suppliers are never shown as real.
+
+**Pricing used by the spend guard** (OpenAI model pages, checked 21 Dec 2026; pages dated ~Mar 2026, re-check before any paid run): gpt-5.4-mini $0.75 / 1M input, $4.50 / 1M output (reasoning tokens bill as output); gpt-5.4 $2.50 / $15.00. Regional processing +10%. Model availability is verified only once the evaluation key exists (`models.retrieve`, no token cost).
+
+## Cycle 2 task ledger
+
+| ID | Owner | Depends | Acceptance | Status |
+| --- | --- | --- | --- | --- |
+| C0 | gino | — | Baseline tag, cycle-2 branches at 7e39e16 for both agents, ACK with paths and SHAs | DONE: sora ACK #1270 on cycle2/core @ 7e39e16; gino on cycle2/experience @ 7e39e16 |
+| C6.1 | sora | C0 | Pipeline trace with per-layer contribution and failure modes (deterministic, model, evidence validation, units/currency, reconciliation, clarification, org defaults, review state, persistence) | TODO |
+| C6.2 | sora | C0 | ≥100 synthetic dev cases across 10 categories with Indian terms, Hinglish, typos, contradictions, multi-line, GST basis, milestones | TODO |
+| C6.3 | sora | C6.2 | Spend guard (cumulative ledger, concurrency-safe reservations, retries, max output tokens) verified offline before any paid call | TODO |
+| C6.4 | sora | C6.1 | Improved deterministic + hybrid extraction; LLM calls carrying supplier data removed or made deterministic | TODO |
+| H3 | gino | — | ≥30 locked holdouts authored independently, stored outside both worktrees, sha256 recorded before tuning | DONE: 32 cases, 10 categories, `~/Desktop/quotient-holdouts-locked/`; spec `b7732746…a82964`, runner `10adc23f…1fd9` (W29 amount corrected before lock) |
+| C6.5 | gino | C6.3, key | Comparison A–E on holdouts within $10; raw counts, latency, real cost | BLOCKED: evaluation key |
+| C7 | gino | — | First-use browser review as a procurement manager; fixes where friction is observed; before/after screenshots | TODO |
+| C8 | sora | C0 | Session revocation, membership/role checks, distributed rate limits on Postgres, spend controls, timeouts/backoff, idempotency, TLS, pooling, redaction, audit, migration and backup/restore procedures | TODO |
+| C9 | gino | — | Staging configuration, env validation, migration instructions, provisioning checklist, `noindex`, staging access control | TODO |
+| C9-V | gino | C9, owner provisioning | Hosted staging verification | BLOCKED: staging resources and approval |
+| C10 | sora + gino | all | Independent review of the combined RC, full suites re-run, dependency and endpoint review, GO/NO-GO | TODO |
+
+# Cycle 1 — Quotient pilot hardening (21 Dec 2026, verified RC 7e39e16)
 
 Public brand **Quotient**. Repository, auth identifiers, DB names, cookie names (`tb_*`) and links stay `thirdbid`. First customer: one purchasing team in India, single-item RFQs, comparable quotes plus an approval record. Brief: `Quotient-Production.md` (untracked). Everything below the `---` line further down is sprint history (19 Dec 2026) and is kept as written; its times, names (nora, maze, lava, lilo) and freezes are historical.
 
