@@ -29,6 +29,18 @@
 | C9-V | gino | C9, owner provisioning | Hosted staging verification | BLOCKED: staging resources and approval |
 | C10 | sora + gino | all | Independent review of the combined RC, full suites re-run, dependency and endpoint review, GO/NO-GO | TODO |
 
+### Real API usage log (evaluation key, dedicated OpenAI project; key stored at `~/.config/quotient/eval.env` mode 600, never in the repo or sent to sora)
+
+| When (IST) | What | Model | Calls | Outcome | Ledger debit (USD, conservative) | Actual from usage |
+| --- | --- | --- | --- | --- | --- | --- |
+| 21 Dec | `models.retrieve` gpt-5.4-mini, gpt-5.4 | — | 2 | Both available (created 2026-03-14 and 2026-03-05) | 0 | 0 (no tokens) |
+| 21 Dec | Runner smoke `--mode C --limit 1` on dev case 1 | gpt-5.4-mini | 1 | **Failed** after 8.05 s, reason "error" | 0.0195 | unknown |
+| 21 Dec | Diagnosis: short request through the guarded parser | gpt-5.4-mini | 1 | OK 2.3 s, 626 in / 282 out | 0.0019 | ≈ 0.0019 |
+| 21 Dec | Diagnosis: dev case 1, 8 s and 30 s timeouts | gpt-5.4-mini | 2 | OK 7.93 s and 4.18 s; 1223 in / 782 and 656 out | 0.0091 | ≈ 0.0091 |
+| | **Cumulative** | | 6 | | **0.0306 of 10.00** | |
+
+Finding F6.1/F6.2: the 8 s extraction timeout is too tight (latency 4–8 s on one realistic request) and timeouts were reported as a generic "error". Fix assigned to sora before any comparison run.
+
 ### Locked v3 holdout results (32 cases, 157 stated fields, 18 critical ambiguities)
 
 Scorer `tests/e2e/score-holdouts.mjs` (strict: contains/anyOf as pre-registered, accepted fills not counted as surfaced). Offline, no model. v3 used once for B with aggregate-only feedback to sora; any later run on v3 is disclosed as a second use.
