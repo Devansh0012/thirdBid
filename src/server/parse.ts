@@ -139,7 +139,7 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     }
   }
 
-  for (const m of input.matchAll(/\b(?:no|zero)\s+(?:advance|upfront)|\b(?:advance|upfront)\s*[:=-]?\s*none\b|(?<![.\d-])(\d+(?:\.\d+)?)\s*(?:%|percent\b)\s*(?:advance|upfront)|\b(?:advance|upfront)(?:\s+payment)?(?:\s+(?:of|up to|max(?:imum)?|at most|capped at|is|not more than))*\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:%|percent\b)/gi))
+  for (const m of input.matchAll(/\b(?:no|zero)\s+(?:advance|upfront)|\b(?:advance|upfront)\s*[:=-]?\s*none\b|(?<![.\d-])(\d+(?:\.\d+)?)\s*(?:%|percent\b)\s*(?:advance|upfront)|\b(?:advance|upfront)(?:\s+payment)?(?:\s+(?:of|up to|max(?:imum)?|at most|capped at|limited to|is|not more than))*\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:%|percent\b)/gi))
     put("maxAdvancePercent", Number(m[1] ?? m[2] ?? 0), span(m));
 
   for (const m of input.matchAll(/\b(?:(?:do not require|not required|no|without|optional|require|mandatory)\s+(?:an?\s+)?)?(?:manufacturer(?:'s)?\s+)?(?:warranty|(?:GST\s+)?invoices?)\b(?:(?:\s*[:=-]\s*|\s+)(?:(?:is|are)\s+)?(?:not\s+(?:required|needed|mandatory|applicable)|n\s*\/\s*a|optional|required|mandatory|needed)\b)?/gi)) {
@@ -178,7 +178,7 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     const date = new Date(Date.UTC(Number(m[2]), month, 0)).toISOString().slice(0,10);
     put("deliverByDate", date >= today ? date : undefined, span(m), true);
   }
-  const absolute = /\b(?:by|before|on|arrival|deliver(?:y)?(?: date)?)\s*:?\s*(?:(\d{4}-\d{2}-\d{2})|(?:(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})|([a-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?)(?:,?\s+(\d{4}))?)\b/gi;
+  const absolute = /\b(?:on or before|by|before|on|arrival|deliver(?:y)?(?: date)?)\s*:?\s*(?:(\d{4}-\d{2}-\d{2})|(?:(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]{3,9})|([a-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?)(?:,?\s+(\d{4}))?)\b/gi;
   for (const m of dates.matchAll(absolute)) {
     const s = span(m);
     let date = m[1];

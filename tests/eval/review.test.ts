@@ -241,3 +241,12 @@ it("recognises explicit none and a per-item price shorthand", () => {
   expect(r.fields).toMatchObject({ maxAdvancePercent: 0, maxTotalPaise: 175000000 });
   expect(r.calculation).toEqual({ unitPaise: 7000000, quantity: 25, totalPaise: 175000000 });
 });
+
+it.each([
+  ["Delivered on or before 20 Jan 2027", { deliverByDate: "2027-01-20" }],
+  ["Advance limited to 15%", { maxAdvancePercent: 15 }],
+])("F2.5 recognizes %s", (text, fields) => {
+  const r = parseRequest(text, new Date("2026-12-21T08:00Z"));
+  expect(r.fields).toEqual(fields);
+  expect(r.questions).toEqual([]);
+});
