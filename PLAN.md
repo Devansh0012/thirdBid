@@ -16,15 +16,15 @@
 | ID | Owner | Depends | Acceptance | Status |
 | --- | --- | --- | --- | --- |
 | C0 | gino | — | Baseline tag, cycle-2 branches at 7e39e16 for both agents, ACK with paths and SHAs | DONE: sora ACK #1270 on cycle2/core @ 7e39e16; gino on cycle2/experience @ 7e39e16 |
-| C6.1 | sora | C0 | Pipeline trace with per-layer contribution and failure modes (deterministic, model, evidence validation, units/currency, reconciliation, clarification, org defaults, review state, persistence) | TODO |
-| C6.2 | sora | C0 | ≥100 synthetic dev cases across 10 categories with Indian terms, Hinglish, typos, contradictions, multi-line, GST basis, milestones | TODO |
+| C6.1 | sora | C0 | Pipeline trace with per-layer contribution and failure modes (deterministic, model, evidence validation, units/currency, reconciliation, clarification, org defaults, review state, persistence) | DONE: 7cfa928 (`scripts/eval-extract.mjs --trace`); frozen model path only corroborates rules (0/81 fields changed), so it cannot serve as C/D; advisory details vanish on save; no durable confirmation record |
+| C6.2 | sora | C0 | ≥100 synthetic dev cases across 10 categories with Indian terms, Hinglish, typos, contradictions, multi-line, GST basis, milestones | DONE: cfa742e, 106 cases (`tests/eval/cycle2.json` 61 new + 45 existing); RC rules 172/203 fields (84.7%), 4 wrong, 7 unsupported, conflicts 37/46 |
 | C6.3 | sora | C6.2 | Spend guard (cumulative ledger, concurrency-safe reservations, retries, max output tokens) verified offline before any paid call | TODO |
 | C6.4 | sora | C6.1 | Improved deterministic + hybrid extraction; LLM calls carrying supplier data removed or made deterministic | TODO |
 | H3 | gino | — | ≥30 locked holdouts authored independently, stored outside both worktrees, sha256 recorded before tuning | DONE: 32 cases, 10 categories, `~/Desktop/quotient-holdouts-locked/`; spec `b7732746…a82964`, runner `10adc23f…1fd9` (W29 amount corrected before lock) |
 | C6.5 | gino | C6.3, key | Comparison A–E on holdouts within $10; raw counts, latency, real cost | BLOCKED: evaluation key |
-| C7 | gino | — | First-use browser review as a procurement manager; fixes where friction is observed; before/after screenshots | TODO |
+| C7 | gino | — | First-use browser review as a procurement manager; fixes where friction is observed; before/after screenshots | IN PROGRESS: d781482 (unused-words panel with add-to-spec, org defaults line, multi-line spec, Unclear vs Conflicting, Indian-grouped budget); `node tests/e2e/first-use.mjs` 8/8; screenshots `tests/e2e/artifacts/c7-before`, `c7-after` |
 | C8 | sora | C0 | Session revocation, membership/role checks, distributed rate limits on Postgres, spend controls, timeouts/backoff, idempotency, TLS, pooling, redaction, audit, migration and backup/restore procedures | TODO |
-| C9 | gino | — | Staging configuration, env validation, migration instructions, provisioning checklist, `noindex`, staging access control | TODO |
+| C9 | gino + sora | — | Staging configuration, env validation, migration instructions, provisioning checklist, `noindex`, staging access control | IN PROGRESS: gino done (QUOTIENT_ENV modes, noindex + security headers verified on build, robots, `.env.staging.example`, [staging runbook](docs/runbooks/staging.md)); sora: server env validation + `scripts/check-env.mjs` queued |
 | C9-V | gino | C9, owner provisioning | Hosted staging verification | BLOCKED: staging resources and approval |
 | C10 | sora + gino | all | Independent review of the combined RC, full suites re-run, dependency and endpoint review, GO/NO-GO | TODO |
 
