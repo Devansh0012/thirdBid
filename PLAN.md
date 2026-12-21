@@ -22,6 +22,12 @@ Public brand **Quotient**. Repository, auth identifiers, DB names, cookie names 
 | 4124efc | 266aea1 | Q2 frozen candidate v1 | Accepted; failed locked gate (below) |
 | 45a440f, 33b51a3 | (picked) | F2.2 regression + fix: "warranty n/a" → not required; "units of X" | Accepted |
 | e883076 | (picked) | F2.3 generic item/quantity scanner; model may propose item+quantity only with one verbatim quote | Accepted |
+| 76ea432 | (picked) | F2.4 frozen candidate v2 | Accepted; v2 holdouts run |
+| 5e3c93d, fcf76ea, 142df4b, 0aa69e1, 2665249 | (picked) | Q3 tests, contract, F2.5, isolation fixes, seed guard | Accepted |
+| f05fcc3 | (picked) | C3.1 dashboard actions | Accepted |
+| 0e1f4df, c6272f7, 2363436, 1e10649, 8ac9e09 | (picked) | Q4 member removal, policy freeze trigger, verified TLS, origin check + rate limits, auth sweep | Accepted |
+| 2c48161 | 95563af | C5.1 shown user/org precondition (R5-01) | Accepted |
+| 0cb30e6 | (picked) | C5.2 absolute `closesAt` (R5-08) | Accepted |
 
 ## Tasks
 
@@ -37,8 +43,9 @@ Public brand **Quotient**. Repository, auth identifiers, DB names, cookie names 
 | U-design | gino | — | Homepage + review page, two compositions each, chosen one carried through the app | DONE (Phase 3 results) |
 | Q4 | sora | Q3 | Tenant isolation, roles, invites, deadlines, races, TLS, CSRF, rate limits, logging | DONE with open items B, C(remote), G(clock), I(alerting): 0e1f4df, c6272f7, 2363436, 1e10649, 8ac9e09 |
 | OPS | gino | — | Operations and pilot onboarding checklist | DONE: [docs/operations.md](docs/operations.md) |
-| R5 | sora | REL | Independent read-only review of the combined SHA | IN PROGRESS |
-| REL | gino | all | Combined SHA review, checks, browser E2E, go/no-go | IN PROGRESS |
+| R5 | sora | REL | Independent read-only review of the combined SHA | DONE: R5 (13 findings) on e0ff7c5, R5b (9 findings) on 20573df, all fixed; R5c final check on 8c34cef |
+| C5.1 / C5.2 | sora | R5 | Session/org precondition headers; absolute `closesAt` | DONE: 2c48161 (picked 95563af), 0cb30e6 |
+| REL | gino | all | Combined SHA review, checks, browser E2E, go/no-go | DONE (Phase 5 below) |
 
 ## Phase 1 results — the buyer's problem (21 Dec, local production build, base 92eaf73)
 
@@ -92,9 +99,9 @@ v2 locked estimate (12 fresh cases, written before the F2.3/F2.4 freeze; sha256 
 | Variant | Stated values correct | Missed | Silently wrong | Critical silent errors | Ambiguities surfaced | Unsupported autofills |
 | --- | --- | --- | --- | --- | --- | --- |
 | Baseline | 31/63 (49.2%) | 26 | 6 | 9 | 1/5 | 1 |
-| Candidate | 55/63 (87.3%) | 8 | 0 | 0 | 5/5 | 0 |
+| Candidate | 55/63 (87.3%) | 8 | 0 | 0 | 4/5 (+1 filled with a pre-registered acceptable value) | 0 |
 
-Six of the eight misses were questions on fields pre-registered as acceptable to ask (DD/MM dates, "₹50 per pair", "2.25L" without ₹, "1 generator (125 kVA)"): 55/57 (96.5%) excluding them. **Release gate figure is the strict 87.3%: FAIL on coverage, PASS on zero critical silent errors and all ambiguities surfaced.** The two real misses ("on or before 20 Jan 2027" raised as a conflict; "Advance limited to 15%") became regressions F2.5 (142df4b). v2 is spent; the next estimate needs v3. Sample sizes are small (57 to 70 fields), so these are regression gates, not quality claims.
+Six of the eight misses were questions on fields pre-registered as acceptable to ask (DD/MM dates, "₹50 per pair", "2.25L" without ₹, "1 generator (125 kVA)"): 55/57 (96.5%) excluding them. **Release gate figure is the strict 87.3%: FAIL on coverage; PASS on zero critical silent errors.** Correction after R5 (B8): the first scorer counted "Budget around ₹90k" filled as ₹90,000 as a surfaced ambiguity because the value had been pre-registered as acceptable. The stricter scorer reports it separately, so ambiguities surfaced is 4/5, not 5/5. The two real misses ("on or before 20 Jan 2027" raised as a conflict; "Advance limited to 15%") became regressions F2.5 (142df4b). v2 is spent; the next estimate needs v3. Sample sizes are small (57 to 70 fields), so these are regression gates, not quality claims.
 
 ## Phase 3 results — product worth showing
 
@@ -113,6 +120,61 @@ Six of the eight misses were questions on fields pre-registered as acceptable to
 ## Phase 4 results — protect the first customer
 
 Core findings and fixes are in sora's Q4 table (A–J), summarised in [SECURITY.md](SECURITY.md). Operations, provider data flows and the pilot onboarding checklist are in [docs/operations.md](docs/operations.md). Still open and owned by a human decision: session revocation within the access-token lifetime (B), the remote TLS handshake (C), clock synchronisation across hosts (G), alerting and request tracing (I), provider spend caps, retention and deletion procedure, backup-restore rehearsal, data residency (Sydney region) and the privacy sign-off for sending closed-round supplier prices to OpenAI for insights.
+
+
+## Phase 5 results — what can ship
+
+**Candidate.** Branch `pilot/experience`, SHA recorded in the handoff (this commit's parent chain includes `8c34cef`). Base `92eaf73`. Nothing pushed, merged or deployed.
+
+**Independent review.** sora reviewed the combined SHA read-only (R5: 13 findings, 6 high) and then the fix delta (R5b: 9 findings, 3 high). Every finding was accepted and fixed with a regression check where one could be written. The highest: a tab could save a draft into an organisation switched in another tab (fixed by server-checked `x-quotient-org`/`x-quotient-user` preconditions plus cross-tab reload); an accepted default could hide a new conflict after a re-read (decisions reopen on changed evidence and lock during readings); supplier links were readable by the next user of a tab; deadlines were sent as browser-computed durations (now an exact IST instant checked by the server); several of gino's checks could give a false PASS (scorer and E2E tightened, negative controls added). One fix introduced a reload loop (headers set after children fetched); caught in the browser and fixed.
+
+**Checks on the final build** (production `next build`, embedded PostgreSQL, local auth stand-in, no provider keys unless stated):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Types | `npm run typecheck` | pass |
+| Unit + integration (PGlite) | `npm test` | 220 passed, 1 skipped (the opt-in real-PG file) |
+| Real PostgreSQL, two independent connections → one PO, migrations twice, seed twice | `TEST_REAL_PG=1 npx vitest run tests/server/postgres.test.ts` | 4/4 |
+| Release flow: 2 orgs, buyer, approver, 3 isolated suppliers per round; 3-eligible policy; revision → approval; 2 eligible → hold; sealed API before close; concurrent and repeat approval → one PO; cross-org 404; cross-origin 403 | `node tests/e2e/release-e2e.mjs` | 40/40 |
+| Cross-tab organisation switch | `node tests/e2e/cross-tab.mjs` | 5/5 |
+| OpenAI outage (503), rate limit (429), recovery, Quotient's own 429 | `node tests/e2e/fake-openai.mjs` + app with `OPENAI_BASE_URL` → `node tests/e2e/provider-failure.mjs` | 6/6 (local fake provider, not OpenAI) |
+| Review page behaviour, both widths | `node tests/e2e/review-check.mjs` | 25/25 |
+| Accessibility and layout | `node tests/e2e/a11y.mjs` | 19/19 |
+| Extraction regression gate, locked v2 | `npm run eval:extract` + `tests/e2e/score-holdouts.mjs` | critical silent errors 0; coverage 87.3% (gate FAIL); ambiguities 4/5 |
+
+Distinctions: real PostgreSQL is only the `TEST_REAL_PG` file; everything else server-side is PGlite or embedded PostgreSQL behind the app. Auth is a local stand-in, never Supabase. Providers are fixtures or a local fake; no OpenAI or Crustdata call was made in this phase.
+
+**Decisions.**
+
+| Release | Decision | Why |
+| --- | --- | --- |
+| Synthetic sales demo (local, fictional data, presenter-run) | **GO** | Every demo path verified on the final build; demo isolation enforced; orders labelled sandbox. Run the local stack, not the hosted project. |
+| Supervised customer pilot | **NO-GO until four items close** | (1) Extraction coverage gate fails (87.3% < 95%), so every value needs buyer checking; acceptable only if the pilot script says so and a Quotient person supervises. (2) Live OpenAI quality untested and the privacy sign-off for sending closed-round supplier prices is missing; run with the OpenAI key unset until approved. (3) Hosted-environment controls untested: Supabase email recovery, TLS against the pooler with its CA, the policy-freeze migration not applied, the origin check behind the real proxy. (4) Session revocation within the token lifetime is open. Items 1, 2 and 4 can be accepted as documented risks by the owner; item 3 needs a staging run. |
+| General availability | **NO-GO** | Additionally: no alerting or request tracing, process-local rate limits, no provider spend caps, no retention/deletion procedure or restore rehearsal, no durable record of buyer confirmation, sandbox-only orders, no real supplier communication. |
+
+**Rollback.** Nothing is deployed. To abandon: delete branches `pilot/experience` and `pilot/core` (base `92eaf73` untouched on `feat/saas-upgrade`). To roll back a part: revert the picked commits in reverse order (ledger above). The trigger migration `202612210001_freeze_policy.sql` exists only in disposable local databases; drop and recreate them. Do not roll back verified TLS for remote targets.
+
+## 90-second buyer pitch
+
+You send a request for quotes, three suppliers reply, and one of them has buried "100% advance" on page two. You find it after you have already compared prices, or after you have paid. Quotient moves that moment earlier. You describe the purchase in plain words; Quotient turns it into rules (budget for the whole order, delivery date, the most you will pay upfront, warranty, GST invoice) and shows you exactly which of your words each rule came from. Anything unclear, like two different budgets in the same message, becomes a question you answer before anything goes out. Each supplier gets a private link, no account needed. The moment a supplier submits a quote that breaks a rule, they see which term and by how much, and they can fix it before the deadline. You see only how many have replied until bidding closes, so nobody's price leaks early. After close you compare only the quotes that meet every rule, and a second person approves. If there are not enough eligible quotes, the request holds and tells you why, instead of quietly lowering the bar. Today the order Quotient records is a sandbox record; you issue the real PO the way you do now. We would like to run one real, low-risk purchase with your team, with us beside you, and change what gets in your way.
+
+## Five-task usability script (pilot buyer)
+
+Setup: a Quotient facilitator, the buyer on their own laptop, an approver from their team, and one test supplier played by a colleague on a phone. Record the screen and think-aloud with consent. Do not help unless the participant is stuck for two minutes; note every hesitation.
+
+1. **Create a request.** "Describe a purchase you made recently, the way you would write it to a colleague, and get it ready to send." Observe: wording used, whether they read the highlighted sources, time to first confirm.
+2. **Correct one field.** "Your finance head says the budget is ₹50,000 lower. Change it." Observe: where they look, whether they notice the confirmation reset, whether the calculation still makes sense to them.
+3. **Invite a test supplier.** "Ask [colleague] to quote. Bids should close at 5 pm tomorrow." Observe: finding the deadline, understanding that Quotient sends nothing, how they share the link.
+4. **Explain a hold.** Show a request on hold. "What happened here, and what would you do next?" Observe: whether the reason and next step are understood without help.
+5. **Identify who approves.** "Who has to sign off before an order exists, and what does that order mean for your real PO?" Observe: understanding of separation of duties and the sandbox order.
+
+After each task: "What did you expect to happen?" and a 1–5 confidence rating. Record friction verbatim in this file before adding any feature.
+
+## Three decisions for Devansh
+
+1. **Privacy and providers for the pilot.** Approve (or decline) sending the buyer's request text to OpenAI and, after close, supplier names and prices for summaries; approve a model and a monthly spend cap; confirm Supabase's Sydney region is acceptable for an Indian customer. Default if undecided: run the pilot with OpenAI and Crustdata keys unset.
+2. **Accept or close the coverage gap.** Either accept 87% extraction coverage for a supervised pilot (every value is shown with its source and must be confirmed), or fund another round with a fresh v3 holdout set and an approved, cost-capped live-model comparison before the pilot.
+3. **Staging and auth risk.** Approve a staging Supabase project (not the current one, which has real users) to apply the policy-freeze migration and test email recovery, TLS against the pooler, and the origin check behind the real proxy; and decide whether to shorten access-token lifetime or add a server-side session check to close the revocation gap.
 
 ---
 
