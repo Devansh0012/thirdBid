@@ -29,9 +29,11 @@ export function startLocalAuth({ port = 54321, pool, onLog = () => {}, secret, a
     const signature = sign("sha256", Buffer.from(header + "." + payload), { key: privateKey, dsaEncoding: "ieee-p1363" });
     return `${header}.${payload}.${b64(signature)}`;
   }
-  function session(user) {
+  // Mirrors Supabase: one auth.sessions row per sign-in; the JWT carries its id as session_id.
+  function session(user, existingSessionId) {
     const token = randomBytes(24).toString("base64url");
-    const sessionId = randomUUID();
+    const sessionId = existingSessionId ?? randomUUID();
+    if (!existingSessionId && pool) pool.query("INSERT INTO auth.sessions(id,user_id,created_at) VALUES ($1,$2,now())", [sessionId, user.id]).catch(() => {});
     refresh.set(token, { userId: user.id, sessionId, revoked: false });
     return { access_token: jwt(user, sessionId), token_type: "bearer", expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, refresh_token: token, user: publicUser(user) };
   }
@@ -90,7 +92,9 @@ export function startLocalAuth({ port = 54321, pool, onLog = () => {}, secret, a
           const entry = refresh.get(data.refresh_token);
           if (!entry || entry.revoked || !users.has(entry.userId)) return send(400, { code: 400, error_code: "refresh_token_not_found", msg: "Invalid Refresh Token: Refresh Token Not Found" });
           entry.revoked = true;
-          return send(200, session(users.get(entry.userId)));
+          const alive = !pool || (await pool.query("SELECT 1 FROM auth.sessions WHERE id=$1", [entry.sessionId])).rowCount === 1;
+          if (!alive) return send(400, { code: 400, error_code: "session_not_found", msg: "Session from session_id claim in JWT does not exist" });
+          return send(200, session(users.get(entry.userId), entry.sessionId));
         }
         if (grant === "pkce") {
           const entry = codes.get(data.auth_code);
@@ -112,8 +116,14 @@ export function startLocalAuth({ port = 54321, pool, onLog = () => {}, secret, a
         return send(200, publicUser(user));
       }
       if (path === "/logout") {
+        // scope=global (default in supabase-js signOut) ends every session of the user; scope=local only this one.
         const user = bearer(req);
-        if (user) for (const entry of refresh.values()) if (entry.userId === user.id) entry.revoked = true;
+        const scope = url.searchParams.get("scope") ?? "global";
+        const sid = (() => { try { return JSON.parse(Buffer.from((req.headers.authorization ?? "").split(".")[1] ?? "", "base64url").toString()).session_id; } catch { return null; } })();
+        if (user) {
+          for (const entry of refresh.values()) if (entry.userId === user.id && (scope === "global" || entry.sessionId === sid)) entry.revoked = true;
+          if (pool) await (scope === "global" ? pool.query("DELETE FROM auth.sessions WHERE user_id=$1", [user.id]) : pool.query("DELETE FROM auth.sessions WHERE id=$1", [sid]));
+        }
         return send(204);
       }
       if (path === "/recover" && req.method === "POST") {

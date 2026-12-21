@@ -25,9 +25,11 @@ if (fresh) await server.initialise();
 await server.start();
 const url = `postgresql://postgres:${password}@127.0.0.1:${pgPort}/postgres`;
 const pool = new pg.Pool({ connectionString: url, max: 2 });
+await pool.query("CREATE TABLE IF NOT EXISTS auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now())").catch(() => {});
 if (fresh) {
   await pool.query(`CREATE ROLE authenticated; CREATE ROLE anon; CREATE SCHEMA auth;
     CREATE TABLE auth.users (id uuid PRIMARY KEY);
+    CREATE TABLE auth.sessions (id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE, created_at timestamptz NOT NULL DEFAULT now());
     CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql AS $$ SELECT NULL::uuid $$;
     CREATE PUBLICATION supabase_realtime;`);
 }
@@ -44,6 +46,8 @@ const env = {
   OPENAI_API_KEY: "",
   CRUSTDATA_API_KEY: "",
   ALLOW_DEV_SEED: "1",
+  QUOTIENT_ENV: "demo",
+  IDEMPOTENCY_ENC_KEY: randomBytes(32).toString("base64"),
 };
 writeFileSync(join(dir, "env"), Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n", { mode: 0o600 });
 console.log(`Local stack ready. Postgres :${pgPort}, auth stand-in :${authPort}. Env file: .local-stack/env (auth users reset on restart: run with --fresh).`);
