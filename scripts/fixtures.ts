@@ -70,7 +70,7 @@ export async function seedFixtures(sql: Sql, ids: Ids, origin: string) {
     const inserted = await sql.query(`INSERT INTO procurement_requests
       (id,org_id,created_by,title,policy_snapshot,state,opens_at,closes_at,created_at)
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$7) ON CONFLICT(id) DO NOTHING RETURNING id`,
-      [id,acme,ids.manager,title,policy,live?"OPEN":completed?"ORDERED":"CLOSED",opens,closes]);
+      [id,acme,ids.manager,title,policy,"DRAFT",opens,closes]);
     if (!inserted.length && !live) continue;
     if (!inserted.length) {
       const refreshed = await sql.query(`UPDATE procurement_requests SET opens_at=$1,closes_at=$2
@@ -78,8 +78,12 @@ export async function seedFixtures(sql: Sql, ids: Ids, origin: string) {
         RETURNING id`,[opens,closes,id,acme]);
       if (!refreshed.length) throw new Error("The seeded open round has already been awarded.");
     }
-    await sql.query("INSERT INTO procurement_items(request_id,description,quantity) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
-      [id,policy.itemDescription,policy.quantity]);
+    if (inserted.length) {
+      await sql.query("INSERT INTO procurement_items(request_id,description,quantity) VALUES ($1,$2,$3)",
+        [id,policy.itemDescription,policy.quantity]);
+      await sql.query("UPDATE procurement_requests SET state=$1 WHERE id=$2",
+        [live ? "OPEN" : completed ? "ORDERED" : "CLOSED", id]);
+    }
     let winner = "";
     for (const [i,name] of suppliers.entries()) {
       const domain = "supplier-"+i+".example";

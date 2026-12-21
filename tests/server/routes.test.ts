@@ -650,3 +650,28 @@ it("Q4 allows self-removal with a second administrator", async () => {
     expect((await dashboard(request(other))).status).toBe(200);
   } finally { await db().query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org,users.other]); }
 });
+
+it("Q4 freezes policy and item rows on open and prevents a return to draft", async () => {
+  const round = await draft();
+  const sql = (q: string) => db().query(q, [round.id]);
+  await sql("UPDATE procurement_items SET spec='{}' WHERE request_id=$1");
+  expect((await round.start()).status).toBe(200);
+  for (const q of [
+    "UPDATE procurement_requests SET policy_snapshot='{}' WHERE id=$1",
+    "UPDATE procurement_requests SET state='DRAFT' WHERE id=$1",
+    "UPDATE procurement_items SET quantity=1 WHERE request_id=$1",
+    "DELETE FROM procurement_items WHERE request_id=$1",
+  ]) await expect(sql(q)).rejects.toMatchObject({ code: "23514" });
+  expect(await (await round.read()).json()).toMatchObject({ state: "OPEN", policy });
+});
+
+it("Q4 accepts one concurrent revision and treats the other as stale", async () => {
+  const round = await setup();
+  const session = await round.login(0);
+  await offer(session,100);
+  const responses = await Promise.all([25,30].map(advancePercent =>
+    submit(request(session, { ...bid, advancePercent, expectedRevision: 1 }))));
+  expect(responses.map(r => r.status).sort()).toEqual([201,409]);
+  await error(responses.find(r => r.status === 409)!,409,"STALE_REVISION");
+  expect((await (await own(request(session))).json()).versions.map((v: BidReceipt) => v.revision)).toEqual([1,2]);
+});
