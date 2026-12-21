@@ -616,3 +616,37 @@ it("C3.1 matches evaluator hold reasons and caps the queue oldest first", async 
   expect(queue.at(-1)).toMatchObject({ kind: "OPEN_DRAFT", rfqTitle: "Draft 19" });
   expect(JSON.stringify(queue)).not.toMatch(/Paise|advance|versions|fields|supplierId/);
 });
+
+import { DELETE as deleteMember } from "@/app/api/orgs/members/[userId]/route";
+
+it("Q4 removal retains history, clears only the removed inbox and immediately denies a still-authenticated session", async () => {
+  const remove = (who: string, userId: string) => deleteMember(new NextRequest("http://localhost/api/orgs/members/"+userId,
+    { method: "DELETE", headers: { cookie: who } }), { params: Promise.resolve({ userId }) });
+  const round = await setup();
+  await error(await remove(manager, users.admin), 403, "FORBIDDEN");
+  await error(await remove(admin, users.other), 404, "NOT_FOUND");
+  await error(await remove(admin, users.admin), 409, "LAST_ADMIN");
+  const stale = manager + "; tb_org=" + org;
+  expect((await notices(request(stale))).status).toBe(200);
+  try {
+    expect(await (await remove(admin, users.manager)).json()).toEqual({ userId: users.manager, removed: true });
+    await error(await view(request(stale), round.context), 409, "NO_ACTIVE_ORG");
+    await error(await dashboard(request(stale)), 409, "NO_ACTIVE_ORG");
+    expect(await db().query("SELECT id FROM notifications WHERE user_id=$1", [users.manager])).toHaveLength(0);
+    expect((await view(request(admin), round.context)).status).toBe(200);
+    expect(await db().query("SELECT id FROM audit_logs WHERE entity_id=$1 AND action='MEMBER_REMOVED'", [users.manager])).toHaveLength(1);
+    expect(await db().query("SELECT id FROM audit_logs WHERE entity_id=$1 AND action='RFQ_CREATED'", [round.id])).toHaveLength(1);
+  } finally {
+    await db().query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'PROCUREMENT_MANAGER') ON CONFLICT DO NOTHING", [org,users.manager]);
+  }
+});
+
+it("Q4 allows self-removal with a second administrator", async () => {
+  await db().query("INSERT INTO organization_members(org_id,user_id,role) VALUES ($1,$2,'ORGANIZATION_ADMIN')", [org,users.other]);
+  try {
+    const r = await deleteMember(new NextRequest("http://localhost/api/orgs/members/"+users.other,
+      { method: "DELETE", headers: { cookie: other+"; tb_org="+org } }), { params: Promise.resolve({ userId: users.other }) });
+    expect(r.status).toBe(200);
+    expect((await dashboard(request(other))).status).toBe(200);
+  } finally { await db().query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org,users.other]); }
+});

@@ -86,3 +86,22 @@ export function policyDefaults(buyer: Buyer, input?: OrgPolicyDefaults) {
     return {...row?.defaults,financeApprovalRequired:row?.finance_approval_required ?? true};
   });
 }
+
+export function removeMember(buyer: Buyer, userId: string) {
+  return db().tx(async sql => {
+    await lockAdmin(sql, buyer);
+    const all = await members(buyer, sql);
+    const target = all.find(m => m.userId === userId);
+    if (!target) fail("NOT_FOUND", "Member not found.");
+    if (target.role === "ORGANIZATION_ADMIN" && !all.some(m => m.role === target.role && m.userId !== userId))
+      fail("LAST_ADMIN", "Assign another administrator first.");
+    // Serialize against new notifications (FK to this membership). Keep the
+    // profile, other memberships, procurement history and audit entries intact.
+    const ids = [buyer.orgId, userId];
+    await sql.query("SELECT user_id FROM organization_members WHERE org_id=$1 AND user_id=$2 FOR UPDATE", ids);
+    await sql.query("DELETE FROM notifications WHERE org_id=$1 AND user_id=$2", ids);
+    await sql.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", ids);
+    await audit(sql, buyer.orgId, buyer.userId, "MEMBER_REMOVED", userId, "member");
+    return { removed: true, userId };
+  });
+}
