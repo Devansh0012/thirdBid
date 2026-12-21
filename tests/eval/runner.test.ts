@@ -48,3 +48,11 @@ it("C6.2 scores the original set and at least six new examples per purchasing ca
   const result = JSON.parse(cli([]));
   expect(result.candidate.cases).toBe(45+data.length);
 }, 20000);
+
+it("C6.3 refuses app credentials and oversized caps and labels every dev case",()=>{
+  expect(()=>cli(["--live","--max-usd","10.01"])).toThrow(/10/);
+  expect(()=>cli(["--live","--max-usd","1"])).toThrow(/OPENAI_EVAL_API_KEY/);
+  const summary=JSON.parse(cli([])).candidate;
+  expect(Object.keys(summary.categories)).toHaveLength(10);
+  expect(Object.values(summary.categories).reduce((n:number,v:any)=>n+v.cases,0)).toBe(106);
+},20000);

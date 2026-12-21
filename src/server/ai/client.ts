@@ -1,10 +1,5 @@
-/**
- * OpenAI access (nora). Official SDK, Responses API, Structured Outputs with strict Zod validation.
- * - Server-only; key from OPENAI_API_KEY. Logs task, model, outcome and latency only (never content or keys).
- * - Bounded retries (SDK maxRetries=1 for 429/5xx/timeouts), per-call timeout.
- * - If the configured model is deprecated/unavailable (404), retries once with FALLBACK_MODEL.
- * - Returns { ok:false } instead of throwing so every caller can fall back to deterministic logic.
- */
+// Only buyer request extraction may reach the direct provider.
+import { appLedger, guarded, type Ledger, type CallStats } from "./budget";
 import OpenAI from "openai";
 import { zodTextFormat } from "openai/helpers/zod";
 import type { z } from "zod";
@@ -24,27 +19,42 @@ export function setAiParserForTests(p: Parser | null | undefined) {
   testParser = p;
 }
 
-let client: OpenAI | undefined;
-function sdkParser(): Parser | null {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) return null;
-  client ??= new OpenAI({ apiKey: key, maxRetries: 1 });
+// Defence in depth for invited synthetic environments. This screen is not
+// sufficient to authorize customer data or replace upstream data classification.
+export function appPermits(task:string,text:string,env:Record<string,string|undefined>) {
+  if (task !== "extract_requirements" || env.QUOTIENT_AI_PROCESSING !== "synthetic" ||
+      !["demo","staging"].includes(env.QUOTIENT_ENV ?? "")) return false;
+  return !/@|(?:\+?91[ -]?)?[6-9](?:[ -]?\d){9}\b|\b(?:confidential|private|contact|phone|email|mobile|address|aadhaar|pan card|supplier price|vendor price|quoted|quotation from|bid from|offered by)\b/i.test(text);
+}
+
+export function budgetedParser(key:string, ledger:Ledger, stats:CallStats, local=false):Parser {
+  const client = new OpenAI({apiKey:key,maxRetries:0,baseURL:local ? "http://127.0.0.1:54400/v1" : "https://api.openai.com/v1",
+    logLevel:"off",fetchOptions:{redirect:"error"}});
   return async ({ model, instructions, input, format, timeoutMs, effort }) => {
-    const r = await client!.responses.parse(
-      { model, instructions, input, text: { format }, reasoning: { effort }, store: false },
-      { timeout: timeoutMs },
-    );
-    const refusal = r.output?.some((o) => o.type === "message" && o.content?.some((c) => c.type === "refusal"));
-    return { output_parsed: r.output_parsed, refusal };
+    const body = {model,instructions,input,text:{format},reasoning:{effort},store:false,service_tier:"default" as const};
+    const response = await guarded(ledger,body,limit=>client.responses.create(
+      {...body,max_output_tokens:limit},{timeout:timeoutMs,maxRetries:0}),stats);
+    const refusal = response.output?.some(o=>o.type==="message" && o.content.some(c=>c.type==="refusal"));
+    if (refusal || response.status !== "completed") return {output_parsed:null,refusal};
+    try { return {output_parsed:JSON.parse(response.output_text)}; }
+    catch { return {output_parsed:null}; }
   };
+}
+
+function sdkParser(task:string,text:string): Parser | null {
+  const key = process.env.OPENAI_API_KEY;
+  if (!key || !appPermits(task,text,process.env) || key===process.env.OPENAI_EVAL_API_KEY) return null;
+  const endpoint=process.env.OPENAI_BASE_URL;
+  const local=process.env.QUOTIENT_ENV==="demo" && endpoint==="http://127.0.0.1:54400/v1" && key==="local-fake";
+  if (!local && (key==="local-fake" || (endpoint && endpoint!=="https://api.openai.com/v1"))) return null;
+  return budgetedParser(key,appLedger(),{},local);
 }
 
 export function configuredModel() {
   return process.env.OPENAI_MODEL?.trim() || FALLBACK_MODEL;
 }
 
-const log = (task: string, outcome: string, extra: Record<string, unknown> = {}) =>
-  console.info(JSON.stringify({ event: "ai", task, outcome, ...extra }));
+
 
 export async function structured<T>(opts: {
   task: string;
@@ -54,29 +64,23 @@ export async function structured<T>(opts: {
   timeoutMs?: number;
   effort?: "minimal" | "low" | "medium";
 }): Promise<AiResult<T>> {
-  const parser = testParser === undefined ? sdkParser() : testParser;
+  const parser = testParser === undefined ? sdkParser(opts.task,opts.input) : testParser;
   if (!parser) return { ok: false, reason: "not_configured" };
   const format = zodTextFormat(opts.schema as never, opts.task.replace(/[^a-z0-9_]/gi, "_").slice(0, 60));
-  const models = [configuredModel(), ...(configuredModel() === FALLBACK_MODEL ? [] : [FALLBACK_MODEL])];
-  for (const [i, model] of models.entries()) {
-    const t0 = Date.now();
-    try {
-      const out = await parser({ model, instructions: opts.instructions, input: opts.input, format, timeoutMs: opts.timeoutMs ?? 25000, effort: opts.effort ?? "low" });
-      if (out.refusal) { log(opts.task, "refused", { model }); return { ok: false, reason: "refused" }; }
-      const parsed = opts.schema.safeParse(out.output_parsed); // strict re-validation at the boundary
-      if (!parsed.success) { log(opts.task, "invalid_output", { model }); return { ok: false, reason: "invalid_output" }; }
-      log(opts.task, "ok", { model, ms: Date.now() - t0 });
-      return { ok: true, data: parsed.data, model, ms: Date.now() - t0 };
-    } catch (e) {
-      const status = (e as { status?: number } | null)?.status;
-      const name = e instanceof Error ? e.name : "";
-      if (status === 404 && i < models.length - 1) { log(opts.task, "model_unavailable_fallback", { model, fallback: models[i + 1] }); continue; }
-      const reason = name.includes("Timeout") || name === "AbortError" ? "timeout" : status ? "http_error" : "error";
-      log(opts.task, reason, { model, status, ms: Date.now() - t0 });
-      return { ok: false, reason, status };
-    }
+  const model = configuredModel();
+  const t0 = Date.now();
+  try {
+    const out = await parser({ model, instructions: opts.instructions, input: opts.input, format, timeoutMs: opts.timeoutMs ?? 25000, effort: opts.effort ?? "low" });
+    if (out.refusal) { return { ok: false, reason: "refused" }; }
+    const parsed = opts.schema.safeParse(out.output_parsed); // strict re-validation at the boundary
+    if (!parsed.success) { return { ok: false, reason: "invalid_output" }; }
+    return { ok: true, data: parsed.data, model, ms: Date.now() - t0 };
+  } catch (e) {
+    const status = (e as { status?: number } | null)?.status;
+    const name = e instanceof Error ? e.name : "";
+    const reason = name.includes("Timeout") || name === "AbortError" ? "timeout" : status ? "http_error" : "error";
+    return { ok: false, reason, status };
   }
-  return { ok: false, reason: "error" };
 }
 
 export { todayIST } from "../india-date";

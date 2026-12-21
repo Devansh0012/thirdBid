@@ -10,6 +10,7 @@ import { Pool } from "pg";
 
 import { postgres, setTestDb } from "@/server/db";
 import { financeDecision } from "@/server/comparison";
+import { appLedger } from "@/server/ai/budget";
 
 it.runIf(process.env.TEST_REAL_PG==="1")("migrates and seeds twice then races two independent Postgres sessions",async () => {
   const {default:EmbeddedPostgres} = await import("embedded-postgres");
@@ -33,6 +34,10 @@ it.runIf(process.env.TEST_REAL_PG==="1")("migrates and seeds twice then races tw
     `);
     for (let i=0;i<2;i++) execFileSync(process.execPath,["scripts/migrate.mjs"],{env:{...process.env,DATABASE_URL:url}});
     const store = postgres(pool);
+    setTestDb(store);
+    const reservations = await Promise.allSettled([appLedger().reserve(15e9),appLedger().reserve(15e9)]);
+    expect(reservations.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    expect((await pool.query("SELECT debited::text AS used FROM thirdbid_private.ai_spend_monthly")).rows).toEqual([{used:"15000000000"}]);
     const ids = await runSeedTwice(url,pool);
     expect((await pool.query("SELECT count(*)::int AS n FROM procurement_requests")).rows[0].n).toBe(5);
     expect((await pool.query("SELECT count(*)::int AS n FROM purchase_orders")).rows[0].n).toBe(2);
