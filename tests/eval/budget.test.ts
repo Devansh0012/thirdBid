@@ -108,3 +108,11 @@ it("C6.3 verifies the actual SDK payload and cutoff handling with a simulated re
     expect(stats.chargedNano).toBe(costNano(model,512,2048,true));
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("C6.4 separates measured cached usage from the conservative debit",async()=>{
+  const stats:Record<string,unknown>={};
+  await guarded(ledger(),payload,async()=>({usage:{input_tokens:100,output_tokens:10,input_tokens_details:{cached_tokens:50}}}),stats);
+  expect(stats.usageNano).toBe(86250);
+  expect(stats.chargedNano).toBe(132000);
+  expect(stats.settled).toBe(true);
+});

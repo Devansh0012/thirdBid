@@ -45,3 +45,22 @@ Run `node scripts/eval-extract.mjs --trace` and `npm test -- tests/server/routes
 | Clarification | 3/3 conflicting slots had an explicit question. 64/81 slots were unknown. The UI supplies generic questions for missing fields. | A single split request can prompt for two fields. An unknown value does not imply the buyer supplied ambiguous evidence. |
 | Organisation defaults and review | In the route fixture, eight stated/derived values left warranty missing despite a saved default. An explicit zero advance survived a 30% default. The review component overlays corrections, recomputes an unedited per-unit cap and keys confirmation to text, title and candidate. | Read-only UI inspection. API tests emulate the final buyer edits and do not exercise browser interaction. Advisory terms stay in the review only. |
 | Persistence | No RFQ after parsing. Incomplete payload rejected with 422. A complete policy with accepted false warranty and quantity edited from 20 to 12 was stored once with cap 78,000,000 paise. | The server validates the final policy, but the checkbox, source evidence and correction history are not persisted. |
+
+## Cycle 2 comparisons
+
+Use the same clean revision and dependencies for B through E. Start in the repository root on Node 22 with node:sqlite support. The designated operator supplies the dedicated key outside the shell history. The commands below use the two original synthetic development files by default. To use one approved dataset add `--cases PATH`. Use a new output path for each run.
+
+```sh
+node scripts/eval-extract.mjs --mode A --out /tmp/rules-a.json
+node scripts/eval-extract.mjs --mode B --out /tmp/rules-b.json
+# Only after explicit operator approval and budget checks
+node scripts/eval-extract.mjs --mode C --live --max-usd 10 --out /tmp/mini-c.json
+node scripts/eval-extract.mjs --mode D --live --max-usd 10 --out /tmp/full-d.json
+node scripts/eval-extract.mjs --mode E --live --max-usd 10 --out /tmp/hybrid-e.json
+```
+
+A runs the rules at 7e39e16. B runs working-tree rules. C uses OPENAI_MODEL (gpt-5.4-mini), D uses OPENAI_COMPARE_MODEL (gpt-5.4) and E uses OPENAI_MODEL with the app's reconciliation and fallback. Other model names are rejected. C and D use the extraction prompt with extra labels for question fields, conflict flags and commercial term kinds. They require a contiguous quote and valid field types and normalize units, amounts and dates from the model's own declarations. They never corroborate against rule values. A provider failure yields no proposals in C/D. Only E can fall back to rules. No request text, results or filenames are sent as metadata. The buyer's synthetic text is the only user input.
+
+Precision counts correct normalized values per proposal. Recall counts them per expected value. Exact value accuracy uses expected keys with a proposal as its denominator. All-fields accuracy requires no missed, wrong or additional values. A failed model-only call always fails this measure. Conflict and question measures are separate. The conservative critical silent count includes **every** wrong or additional policy value with no field-specific question. This overcounts relative to a reviewer who preregisters a narrower critical subset or acceptable alternatives. Provider recovery counts explicit rules fallback per failed live request. Median and nearest-rank p95 include processing and retries.
+
+Cost uses reported tokens including cache hits at 10% of standard input price. Missing cache details or unmeasured attempts make the request cost and complete-run average unknown. The conservative ledger debit remains separate. Invoice adjustments are outside this measure.

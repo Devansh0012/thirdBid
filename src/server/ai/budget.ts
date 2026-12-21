@@ -46,7 +46,7 @@ export function appLedger():Ledger {
 }
 
 type Usage = {input_tokens:number;output_tokens:number;input_tokens_details?:{cached_tokens:number}|null};
-export type CallStats = {attempts?:number;reservedNano?:number;chargedNano?:number;unknownAttempts?:number;usage?:Usage};
+export type CallStats = {attempts?:number;reservedNano?:number;chargedNano?:number;unknownAttempts?:number;usage?:Usage;usageNano?:number;settled?:boolean};
 type ProviderResponse = {usage?:Usage|null;status?:string|null};
 export async function guarded<T extends ProviderResponse>(ledger:Ledger, body:{model:string},
   send:(limit:number)=>Promise<T>, stats:CallStats, retries=1, regional=true):Promise<T> {
@@ -79,6 +79,13 @@ export async function guarded<T extends ProviderResponse>(ledger:Ledger, body:{m
         const cost=costNano(body.model,usage.input_tokens,usage.output_tokens,regional);
         validDebit(cost,single);
         stats.usage={input_tokens:usage.input_tokens,output_tokens:usage.output_tokens};
+        const cached=usage.input_tokens_details?.cached_tokens;
+        if (cached!==undefined) {
+          validDebit(cached,usage.input_tokens);
+          stats.usage.input_tokens_details={cached_tokens:cached};
+          stats.usageNano=costNano(body.model,usage.input_tokens-cached,usage.output_tokens,false)
+            +costNano(body.model,cached,0,false)/10;
+        }
         debit+=cost;
       }
       return result;
@@ -89,5 +96,6 @@ export async function guarded<T extends ProviderResponse>(ledger:Ledger, body:{m
   } finally {
     stats.chargedNano=debit;
     await settle(debit);
+    stats.settled=true;
   }
 }

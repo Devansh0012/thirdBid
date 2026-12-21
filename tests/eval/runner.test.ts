@@ -56,3 +56,23 @@ it("C6.3 refuses app credentials and oversized caps and labels every dev case",(
   expect(Object.keys(summary.categories)).toHaveLength(10);
   expect(Object.values(summary.categories).reduce((n:number,v:any)=>n+v.cases,0)).toBe(106);
 },20000);
+
+it("C6.4 compares frozen rules A/B and reports denominators and latency",()=>{
+  const a=JSON.parse(cli(["--mode","A"])).candidate;
+  expect(a).toMatchObject({correct:172,expected:203,missed:27,wrong:4,unsupportedAutofills:7,
+    criticalSilentErrors:11,precision:{numerator:172,denominator:183},recall:{numerator:172,denominator:203}});
+  const b=JSON.parse(cli(["--mode","B"])).candidate;
+  expect(b).toMatchObject({correct:203,expected:203,criticalSilentErrors:0,
+    allFieldsRight:{numerator:106,denominator:106,percent:100},costPerRequestUsd:0,
+    ambiguityDetection:{numerator:46,denominator:46},providerFailures:0});
+  expect(b.p95Ms).toBeGreaterThanOrEqual(b.medianMs);
+  expect(b.perField.quantity.precision.percent).toBe(100);
+},25000);
+
+it("C6.4 never silently substitutes rules for a requested paid run",()=>{
+  for (const mode of ["C","D","E"]) {
+    expect(()=>cli(["--mode",mode])).toThrow(/--live/);
+    expect(()=>cli(["--mode",mode,"--live","--max-usd","1"])).toThrow(/OPENAI_EVAL_API_KEY/);
+  }
+  expect(()=>cli(["--mode","B","--live","--max-usd","1"])).toThrow(/offline/);
+},20000);

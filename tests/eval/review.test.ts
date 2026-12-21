@@ -308,3 +308,19 @@ it("C6.4 shows per-unit evidence when finance gives a different upper bound",()=
   const r=parseRequest(cycle2[0]!.text);
   expect(r.review?.maxTotalPaise.sources.map(s=>s.quote)).toEqual(["Budget around 65k per laptop","₹15 lakh"]);
 });
+
+it("C6.4 model-only respects proposed scope and dates even when the rules disagree",async()=>{
+  const {modelOnly}=await import("../../scripts/eval-model");
+  const c=starters[0]!;
+  const text=c.text+" within three weeks. Budget unclear.";
+  const x={...c.model,budget:{...c.model.budget,scope:"total"},
+    deliverBy:{kind:"relative",amount:2,unit:"days",date:null,evidence:"within three weeks"},
+    deliveryCity:{value:"Bhopal",evidence:"Bhopal"},
+    clarificationQuestions:[{field:"requireWarranty",question:"Warranty?",conflict:true}]};
+  setAiParserForTests(async args=>{expect(args.input).toBe(text);return {output_parsed:x};});
+  const r=await modelOnly(text,new Date("2026-12-21T08:00Z"));
+  expect(r.fields).toEqual({quantity:20,itemDescription:"laptops",maxTotalPaise:6500000,maxAdvancePercent:20,deliverByDate:"2026-12-23"});
+  expect(r.review?.requireWarranty.status).toBe("conflict");
+  setAiParserForTests(async()=>{throw {status:429};});
+  expect(await modelOnly(text,new Date())).toMatchObject({fields:{},fallbackReason:"rate_limit"});
+});

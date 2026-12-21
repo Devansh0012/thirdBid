@@ -55,8 +55,10 @@ function loadExtractor(ref) {
   const { setAiParserForTests, configuredModel } = load("src/server/ai/client");
   return {
     ...load("src/lib/contract"), load, configuredModel, setAiParserForTests,
-    run(text, now) {
+    run(text, now, mode) {
       instant = Date.parse(now);
+      if (mode==="C" || mode==="D") return load("scripts/eval-model").modelOnly(text,new Date(instant));
+      if (mode==="A" || mode==="B") return load("src/server/parse").parseRequest(text,new Date(instant));
       return extractRequirements(text, new Date(instant));
     },
   };
@@ -81,9 +83,17 @@ function parseCases(raw, { PolicySchema, ParseRequestSchema }) {
 }
 
 const norm = v => typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, " ") : v;
+const ratio=(numerator,denominator)=>({numerator,denominator,percent:denominator?100*numerator/denominator:null});
+function measures(v) {
+  v.precision=ratio(v.correct,v.correct+v.wrong+v.unsupportedAutofills);
+  v.recall=ratio(v.correct,v.expected);
+  v.exactValueAccuracy=ratio(v.correct,v.correct+v.wrong);
+}
 function score(cases, rows) {
+  let complete=0, recovered=0, questions=0, knownNano=0, knownRequests=0;
+  const field=k=>totals.perField[k]??={correct:0,expected:0,missed:0,wrong:0,unsupportedAutofills:0};
   const totals = {
-    cases: cases.length, correct: 0, expected: 0, missed: 0, wrong: 0, unsupportedAutofills: 0,
+    providerFailures:0,criticalSilentErrors:0,ledgerDebitUsd:0,cases: cases.length, correct: 0, expected: 0, missed: 0, wrong: 0, unsupportedAutofills: 0,
     conflictsCaught: 0, conflictsExpected: 0, unnecessaryQuestions: 0, termsFound: 0, termsExpected: 0,
     categories: {}, perField: {}, methods: {}, latencyMs: 0,
   };
@@ -95,16 +105,30 @@ function score(cases, rows) {
     totals.methods[row.method] = (totals.methods[row.method] ?? 0) + 1;
     totals.latencyMs += row.latencyMs;
     for (const [key, expected] of Object.entries(c.expected)) {
-      const counts = totals.perField[key] ??= { correct: 0, expected: 0, missed: 0, wrong: 0 };
+      const counts=field(key);
       const outcome = !(key in row.fields) ? "missed" : norm(row.fields[key]) === norm(expected) ? "correct" : "wrong";
       counts.expected++; totals.expected++; group.expected++; if (outcome === "correct") group.correct++;
       counts[outcome]++; totals[outcome]++;
       if (outcome !== "correct") issues.push(outcome + " " + key);
     }
     for (const key of Object.keys(row.fields)) if (!(key in c.expected)) {
-      totals.unsupportedAutofills++;
+      field(key).unsupportedAutofills++; totals.unsupportedAutofills++;
       issues.push("unsupported " + key);
     }
+    if (!issues.length && row.method!=="failed") complete++;
+    totals.criticalSilentErrors+=Object.keys(row.fields).filter(k=>
+      norm(row.fields[k])!==norm(c.expected[k]) && !row.review?.[k]?.question).length;
+    questions+=row.questions.length;
+    if (row.model && row.fallbackReason) {
+      totals.providerFailures++;
+      if (row.method==="rules") recovered++;
+    }
+    row.usageCostUsd=!row.model ? 0 : row.usageNano==null || row.unknownAttempts ? null : row.usageNano/1e9;
+    if (row.usageCostUsd!==null) {
+      knownRequests++;
+      knownNano+=row.usageNano??0;
+    }
+    totals.ledgerDebitUsd+=(row.chargedNano??0)/1e9;
     for (const key of c.conflicts) {
       totals.conflictsExpected++;
       const field = row.review?.[key];
@@ -124,6 +148,20 @@ function score(cases, rows) {
     row.issues = issues;
   }
   totals.accuracyPercent = totals.expected ? 100 * totals.correct / totals.expected : null;
+  for(const counts of Object.values(totals.perField)) measures(counts);
+  for(const counts of Object.values(totals.categories)) counts.accuracy=ratio(counts.correct,counts.expected);
+  measures(totals);
+  totals.allFieldsRight=ratio(complete,cases.length);
+  totals.ambiguityDetection=ratio(totals.conflictsCaught,totals.conflictsExpected);
+  totals.unnecessaryQuestionRate=ratio(totals.unnecessaryQuestions,questions);
+  totals.criticalSilentRate=ratio(totals.criticalSilentErrors,totals.precision.denominator);
+  totals.unsupportedRate=ratio(totals.unsupportedAutofills,totals.precision.denominator);
+  totals.providerRecovery=ratio(recovered,totals.providerFailures);
+  totals.measuredCosts=ratio(knownRequests,cases.length);
+  totals.costPerRequestUsd=knownRequests===cases.length ? knownNano/1e9/knownRequests : null;
+  const times=rows.map(r=>r.latencyMs).sort((a,b)=>a-b);
+  totals.medianMs=(times[Math.floor((times.length-1)/2)]+times[Math.floor(times.length/2)])/2;
+  totals.p95Ms=times[Math.ceil(times.length*0.95)-1];
   return totals;
 }
 
@@ -137,7 +175,7 @@ function liveProvider(pipeline, ceiling) {
     return async args => {
       try { return await parser(args); }
       catch (error) {
-        if (!stats.attempts || !stats.chargedNano) stats.blocked = true;
+        if (!stats.settled) stats.blocked = true;
         throw error;
       }
     };
@@ -154,7 +192,7 @@ function readSynthetic(path, live) {
 async function main() {
   const str = { type: "string" };
   const { values: opts } = parseArgs({ options: {
-    trace: { type: "boolean" }, cases: str, out: str, "baseline-ref": str, live: { type: "boolean" }, "max-usd": str, limit: str,
+    mode:str, trace: { type: "boolean" }, cases: str, out: str, "baseline-ref": str, live: { type: "boolean" }, "max-usd": str, limit: str,
   } });
   const ceiling = Number(opts["max-usd"]);
   if (opts.live && (!(ceiling > 0) || !Number.isFinite(ceiling))) throw Error("Require a positive --max-usd");
@@ -164,7 +202,21 @@ async function main() {
     try { readSynthetic(opts.cases,true); } catch { throw Error("Only pinned synthetic cases are allowed live"); }
   }
   const ref = opts["baseline-ref"];
-  if (ref !== undefined && (ref.length < 8 || !base.startsWith(ref))) throw Error("Unsupported baseline SHA");
+  const baseline=ref && [base,rc].find(sha=>ref.length>=7 && sha.startsWith(ref));
+  if (ref!==undefined && !baseline) throw Error("Unsupported baseline SHA");
+  if (ref && opts.mode) throw Error("Use --mode alone");
+  const mode=opts.mode??(opts.live?"E":"B");
+  if (!/^[ABCDE]$/.test(mode)) throw Error("Use --mode A, B, C, D or E");
+  if ("AB".includes(mode) && opts.live) throw Error("Historical revisions and deterministic rules are offline only");
+  if ("CDE".includes(mode) && !opts.live) throw Error("Require --live for C/D/E");
+  if (opts.live && (!process.env.OPENAI_EVAL_API_KEY?.trim() || process.env.OPENAI_EVAL_API_KEY===process.env.OPENAI_API_KEY))
+    throw Error("Require a dedicated OPENAI_EVAL_API_KEY");
+  if (opts.live) {
+    const expected=mode==="D"?"gpt-5.4":"gpt-5.4-mini";
+    const selected=(mode==="D"?process.env.OPENAI_COMPARE_MODEL:process.env.OPENAI_MODEL)?.trim()||expected;
+    if (selected!==expected) throw Error("Require the pinned model for this mode");
+    process.env.OPENAI_MODEL=selected;
+  }
   process.env.NODE_ENV = "test"; // Enable the explicit parser seam. No implicit SDK calls.
   if (opts.trace) {
     if (Object.keys(opts).length !== 1) throw Error("Use --trace alone");
@@ -173,29 +225,30 @@ async function main() {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
-  const candidate = loadExtractor();
+  const candidate = loadExtractor(mode==="A"?rc:undefined);
   const files = opts.cases ? [opts.cases] : [dev, "tests/eval/cycle2.json"];
   const all = parseCases(JSON.stringify(files.flatMap(p=>readSynthetic(p,opts.live))),candidate);
   const limit = Number(opts.limit ?? all.length);
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > all.length) throw Error("Invalid --limit");
   const cases = all.slice(0, limit);
-  const runs = ref ? { baseline: loadExtractor(base), candidate } : { candidate };
+  const runs = ref ? { baseline: loadExtractor(baseline), candidate } : { candidate };
   const model = candidate.configuredModel();
   const provider = opts.live ? liveProvider(candidate, ceiling) : null;
-  const result = { mode: provider ? "live" : "offline", baselineRef: ref ? base : null, summary: {} };
+  const result = { mode: provider ? "live" : "offline", experiment:mode, baselineRef: baseline || (mode==="A"?rc:null), summary: {} };
   for (const [name, pipeline] of Object.entries(runs)) {
     const rows = result[name] = [];
+    if ("CD".includes(mode)) pipeline.load("scripts/eval-model");
     for (const c of cases) {
       const stats = {};
       pipeline.setAiParserForTests(provider ? provider(stats) : null);
       const start = performance.now();
-      const r = await pipeline.run(c.text, c.now);
+      const r = await pipeline.run(c.text, c.now, name==="baseline"?undefined:mode);
       if (stats.blocked) throw Error("Evaluation blocked by ledger or budget guard");
       rows.push({
         id: c.id, fields: r.fields, review: r.review ?? null, questions: r.questions,
-        commercialTerms: r.commercialTerms ?? [], method: r.method, fallbackReason: r.fallbackReason ?? null,
+        commercialTerms: r.commercialTerms ?? [], method: "CD".includes(mode) && r.fallbackReason ? "failed" : r.method, fallbackReason: r.fallbackReason ?? null,
         latencyMs: performance.now() - start, model: provider ? model : null,
-        promptVersion: provider ? (r.ai?.promptVersion ?? (name === "baseline" ? base : "review-v1")) : null,
+        promptVersion: provider ? (r.ai?.promptVersion ?? ("CD".includes(mode)?"review-v2-labelled":"review-v2")) : null,
         ...stats,
       });
     }
@@ -205,7 +258,7 @@ async function main() {
   console.log(JSON.stringify(result.summary, null, 2));
 }
 main().catch(e => {
-  console.error(e instanceof z.ZodError ? "Invalid case schema" : /^(Require|Unsupported baseline|Invalid --limit|Only pinned|Maximum evaluation|Evaluation blocked|Duplicate case ID|Historical revisions|Live evaluation|Use --trace)/.test(e.message) ? e.message.split(" in ")[0] : "Evaluation failed. Check input and ledger.");
+  console.error(e instanceof z.ZodError ? "Invalid case schema" : /^(Require|Unsupported baseline|Invalid --limit|Only pinned|Maximum evaluation|Evaluation blocked|Duplicate case ID|Historical revisions|Live evaluation|Use --mode|Use --trace)/.test(e.message) ? e.message.split(" in ")[0] : "Evaluation failed. Check input and ledger.");
 
   process.exitCode = 1;
 });
