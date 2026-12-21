@@ -382,6 +382,8 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
                           <div className="min-w-[12rem] flex-1 sm:max-w-xs"><span className="sr-only">{LABELS[k]}</span><Control k={k} id={`field-${k}`} raw={raw} onChange={v => setRaw(k, v)} invalid={!!raw && !valid(k, fromRaw(k, raw))} /></div>
                           {offerDefault && <Button variant="secondary" onClick={() => setRaw(k, toRaw(k, def), "org_default")}>Use organisation default: {display(k, def)}</Button>}
                         </div>
+                        {k === "maxTotalPaise" && valid(k, fromRaw(k, raw)) && <p className="num mt-1.5 text-sm text-slate-800" aria-live="polite">= {formatINR(fromRaw(k, raw) as number)} for the whole order, including tax and delivery</p>}
+                        {k === "deliverByDate" && valid(k, fromRaw(k, raw)) && <p className="mt-1.5 text-sm text-slate-800" aria-live="polite">Arrive on or before {formatDate(fromRaw(k, raw) as string)}</p>}
                         {(reopened.includes(k) || proposals[k] !== undefined) && (
                           <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-amber-950">
                             {reopened.includes(k) ? "Your text changed here since you set this value. Check it again." : `The new reading proposes ${display(k, proposals[k])}.`}
