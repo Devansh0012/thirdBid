@@ -3,7 +3,7 @@ import { z } from "zod";
 import { PolicySchema, type ParseResponse, type PolicyKey, type FieldReview } from "../src/lib/contract";
 import { ExtractionSchema, instructions, amountToPaise } from "../src/server/ai/extract";
 import { todayIST, resolveRelativeDate } from "../src/server/india-date";
-import { structured } from "../src/server/ai/client";
+import { EXTRACTION_TIMEOUT_MS, structured } from "../src/server/ai/client";
 
 const schema = ExtractionSchema.extend({
   clarificationQuestions:z.array(z.object({
@@ -19,13 +19,13 @@ export async function modelOnly(text:string,now:Date):Promise<ParseResponse> {
   const today=todayIST(now);
   const keys=PolicySchema.keyof().options;
   const response=await structured({
-    task:"extract_requirements",schema,input:text,effort:"low",timeoutMs:8000,
+    task:"extract_requirements",schema,input:text,effort:"low",timeoutMs:EXTRACTION_TIMEOUT_MS,
     instructions:instructions(today)+" Label each question with its field and whether the buyer supplied conflicting evidence. Classify each commercial term by kind.",
   });
   const r:ParseResponse={fields:{},evidence:{},questions:[],missing:keys,method:"model"};
   if (!response.ok) return {...r,ai:null,fallbackReason:response.status===429?"rate_limit":response.reason};
   const x=response.data;
-  r.ai={model:response.model,generatedAt:now.toISOString(),promptVersion:"review-v2-labelled"};
+  r.ai={model:response.model,generatedAt:now.toISOString(),promptVersion:"review-v3-labelled"};
   const review=r.review=Object.fromEntries<FieldReview>(keys.map(k=>[k,{status:"unknown",sources:[]}])) as NonNullable<ParseResponse["review"]>;
   const present=(quote:string)=>!!quote.trim() && text.includes(quote);
   function put(k:PolicyKey,value:unknown,quote:string) {

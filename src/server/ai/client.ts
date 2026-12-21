@@ -4,6 +4,7 @@ import OpenAI from "openai";
 import { zodTextFormat } from "openai/helpers/zod";
 import type { z } from "zod";
 
+export const EXTRACTION_TIMEOUT_MS = 20_000;
 export const FALLBACK_MODEL = "gpt-5.4-mini";
 
 export type AiOk<T> = { ok: true; data: T; model: string; ms: number };
@@ -32,8 +33,14 @@ export function budgetedParser(key:string, ledger:Ledger, stats:CallStats, local
     logLevel:"off",fetchOptions:{redirect:"error"}});
   return async ({ model, instructions, input, format, timeoutMs, effort }) => {
     const body = {model,instructions,input,text:{format},reasoning:{effort},store:false,service_tier:"default" as const};
-    const response = await guarded(ledger,body,limit=>client.responses.create(
-      {...body,max_output_tokens:limit},{timeout:timeoutMs,maxRetries:0}),stats);
+    // Evaluation injects a fixed calendar clock. Use elapsed time across retries.
+    const deadline=performance.now()+timeoutMs;
+    const signal=AbortSignal.timeout(timeoutMs);
+    const response = await guarded(ledger,body,limit=>{
+      const remaining=Math.floor(deadline-performance.now());
+      if (remaining<=0 || signal.aborted) throw new OpenAI.APIConnectionTimeoutError();
+      return client.responses.create({...body,max_output_tokens:limit},{timeout:remaining,signal,maxRetries:0});
+    },stats);
     const refusal = response.output?.some(o=>o.type==="message" && o.content.some(c=>c.type==="refusal"));
     if (refusal || response.status !== "completed") return {output_parsed:null,refusal};
     try { return {output_parsed:JSON.parse(response.output_text)}; }
@@ -78,7 +85,9 @@ export async function structured<T>(opts: {
   } catch (e) {
     const status = (e as { status?: number } | null)?.status;
     const name = e instanceof Error ? e.name : "";
-    const reason = name.includes("Timeout") || name === "AbortError" ? "timeout" : status ? "http_error" : "error";
+    const timeout = e instanceof OpenAI.APIConnectionTimeoutError || e instanceof OpenAI.APIUserAbortError
+      || name.includes("Timeout") || name === "AbortError";
+    const reason = timeout ? "timeout" : status || e instanceof OpenAI.APIConnectionError ? "http_error" : "error";
     return { ok: false, reason, status };
   }
 }

@@ -248,7 +248,7 @@ async function main() {
         id: c.id, fields: r.fields, review: r.review ?? null, questions: r.questions,
         commercialTerms: r.commercialTerms ?? [], method: "CD".includes(mode) && r.fallbackReason ? "failed" : r.method, fallbackReason: r.fallbackReason ?? null,
         latencyMs: performance.now() - start, model: provider ? model : null,
-        promptVersion: provider ? (r.ai?.promptVersion ?? ("CD".includes(mode)?"review-v2-labelled":"review-v2")) : null,
+        promptVersion: provider ? (r.ai?.promptVersion ?? ("CD".includes(mode)?"review-v3-labelled":"review-v3")) : null,
         ...stats,
       });
     }

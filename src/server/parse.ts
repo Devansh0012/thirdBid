@@ -38,8 +38,13 @@ export function conflict(r: ParseResponse, key: PolicyKey, sources: SourceSpan[]
 }
 
 const cities = /\b(New Delhi|Bengaluru|Bangalore|Mumbai|Delhi|Chennai|Hyderabad|Pune|Kolkata|Gurugram|Gurgaon|Noida|Ahmedabad|Jaipur|Kochi|Surat|Indore|Lucknow|Nagpur|Coimbatore|Chandigarh|Mysuru|Vadodara|Navi Mumbai|Thane|Visakhapatnam)\b/gi;
-const singular = (word: string) => word.toLowerCase().replace(/(x|ch|sh)es$/, "$1").replace(/ies$/, "y").replace(/s$/, "");
-const amounts = /(?:\beach\s+(?:should\s+)?cost\s+(?:under|up to|at most)\s*(?:₹|rs\.?|inr)?|₹|\b(?:rs\.?|inr)\s*|\b(?:budget|cap|maximum|total)(?:\s+(?:of|is|around|approx\.?))?\s+|(?<![\w.,-])(?=\d+(?:\.\d+)?\s*(?:k|lakh|lacs?|cr|crore|l)\b\s*(?:each|per\b|\/|incl\b)))\s*(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|thousand|k|l)?\b/gi;
+function singular(word:string) {
+  const unit=word.toLowerCase().replace(/(x|ch|sh)es$/, "$1").replace(/ies$/, "y").replace(/s$/, "");
+  if (/^(m|metre|meter)$/.test(unit)) return "metre";
+  if (/^licen[sc]e$/.test(unit)) return "licence";
+  return unit;
+}
+const amounts = /(?:\beach\s+(?:should\s+)?cost\s+(?:under|up to|at most)\s*(?:₹|rs\.?|inr)?|₹|\b(?:rs\.?|inr)\s*|\b(?:budget|cap|maximum|total)(?:\s+(?:of|is|around|approx\.?))?\s+|(?<![\w.,-])(?=\d+(?:,\d+)*(?:\.\d+)?\s*(?:INR|rupees?)\b)|(?<![\w.,-])(?=\d+(?:\.\d+)?\s*(?:k|lakh|lacs?|cr|crore|l)\b\s*(?:each|per\b|\/|incl\b)))\s*(-?\d+(?:,\d+)*(?:\.\d+)?)\s*(lakhs?|lacs?|crores?|cr|thousand|k|l)?\b(?:\s*(?:INR|rupees?)\b)?/gi;
 
 export function parseRequest(text: string, now = new Date()): ParseResponse {
   const review = Object.fromEntries<FieldReview>(keys.map(k => [k, { status: "unknown", sources: [] }])) as Record<PolicyKey, FieldReview>;
@@ -128,14 +133,14 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     }
   }
   for (const city of input.matchAll(cities)) {
-    if (/\bfrom\s+$/i.test(input.slice(0,city.index)) && /^\s+to\s+/i.test(input.slice(city.index+city[0].length))) continue;
+    if (/\b(?:from|route\s*:)\s+$/i.test(input.slice(0,city.index)) && /^\s+to\s+/i.test(input.slice(city.index+city[0].length))) continue;
     const normalized = city[0].toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
     put("deliveryCity", normalized === "Bangalore" ? "Bengaluru" : normalized, span(city));
   }
 
   // A tax-exclusive figure or periodic rate cannot be an all-in order cap.
   // Keep the original basis as evidence even when it precedes the amount.
-  const exclusive = [...input.matchAll(/(?:\b(?:excl(?:uding|usive(?: of)?)?\.?|plus|before)|\+)\s*(?:\d+(?:\.\d+)?\s*%\s*)?(?:gst|tax(?:es)?)\b(?!\s+(?:bill|invoice)s?\b)|\b(?:gst|tax(?:es)?)\s*(?:is\s+)?(?:extra|excluded|exclusive|additional)\b/gi)].map(span);
+  const exclusive = [...input.matchAll(/(?:\b(?:excl(?:uding|usive(?: of)?)?\.?|plus|before)|\+)\s*(?:\d+(?:\.\d+)?\s*%\s*)?(?:(?:applicable|all|additional)\s+)?(?:gst|tax(?:es)?)\b(?!\s+(?:bill|invoice)s?\b)|\b(?:gst|tax(?:es)?)\s*(?:is\s+)?(?:extra|excluded|exclusive|additional)\b/gi)].map(span);
   for (const q of exclusive) note("tax_basis",q);
   const recurring = [...input.matchAll(/\b(?:monthly|quarterly|annually|annual fee|p\.m\.)|(?:\bper\s+|\/\s*)(?:month|mo|year|annum|quarter)\b/gi)].map(span);
   for (const q of recurring) note("payment_terms",q);
@@ -162,11 +167,14 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     const amount = rupeesToPaise(m[1]!, m[2]);
     const each = /^each\b/i.test(s.quote);
     if (each && /\bunder\b/i.test(s.quote)) note("other", s);
-    const unit = each || !!suffix || /\b(?:per (?:unit|piece|item)|unit price|each)\s*(?:is|of|:|at)?\s*$/i.test(before);
-    const scope = suffix.trim().match(/^(?:per\s+|\/\s*)([a-z]+)/i)?.[1]?.toLowerCase();
-    const itemUnit = singular(lines[0]?.name.split(/\s+of\s+/i)[0]?.split(/\s+/).at(-1) ?? "");
-    const mismatch = scope && !/^(?:unit|piece|pc|item|each|set)$/i.test(scope) &&
-      singular(scope) !== itemUnit;
+    const prior=/\b(?:per\s+([a-z-]+)|unit price|each)\s*(?:is|of|:|at)?\s*$/i.exec(before);
+    const unit = each || !!suffix || !!prior;
+    if (prior) { s.start -= prior[0].length; s.quote=text.slice(s.start,s.end); }
+    const product=lines[0]?.name.split(/\s+of\s+/i)[0] ?? "";
+    const itemUnit=singular(/^dozen\s/i.test(product)?"dozen":product.split(/\s+/).at(-1) ?? "");
+    const scopes=[prior?.[1],suffix.trim().match(/^(?:per\s+|a\s+|\/\s*)([a-z-]+)/i)?.[1]];
+    const mismatch = scopes.some(scope=>scope && !/^(?:unit|piece|pc|item|each)$/i.test(scope)
+      && singular(scope)!==itemUnit);
     const ambiguous = /^\s*(?:[-–]\s*\d|(?:to|or)\s+\d|million|billion|thousands|[.]\d)/i.test(after)
 
       || (unit && /\b(?:whole order|in total|monthly|per month)\b/i.test(after.slice(0,35)));
@@ -202,11 +210,25 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     note("invite_count", span(m));
   for (const m of input.matchAll(/\b(?:invite|inviting|send to|shortlist|approach)\s+(?:at least\s+)?(?:\d+|\w+)\s+(?:suppliers?|vendors?|bidders?|companies|agencies)\b/gi))
     note("invite_count", span(m));
-  for (const m of input.matchAll(/\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(eligible|qualified|qualifying|valid|compliant)\s+(?:suppliers?|vendors?|bids?|quotes?|quotations?|bidders?)\b/gi)) {
-    const before = input.slice(0,m.index);
-    const range = /\b\d+\s*(?:or|to|[-–])\s*$/i.exec(before);
-    if (range) conflict(r, "minEligibleSuppliers", [span(range), span(m)]);
-    else if (!/\binvite\s*$/i.test(before)) put("minEligibleSuppliers", number(m[1]!), span(m));
+  // Require explicit qualification, independently of invitation counts.
+  const count=String.raw`(\d+|${words.slice(1).join("|")})`;
+  const qualifier=String.raw`(?:technically\s+)?(?:eligible|qualified|qualifying|valid|compliant|responsive)`;
+  const bids=String.raw`(?:suppliers?|vendors?|bids?|quotes?|quotations?|bidders?|proposals?|offers?)`;
+  const threshold=String.raw`(?:minimum(?:\s+of)?|at\s+least|no\s+(?:fewer|less)\s+than)`;
+  for(const form of [
+    String.raw`${count}\s+(?:or\s+more\s+)?${qualifier}\s+${bids}`,
+    String.raw`${count}\s+${bids}[, ]+\s*(?:all\s+)?must\s+be\s+${qualifier}`,
+    String.raw`${bids}\s+from\s+\d+\s+(?:firms|suppliers|vendors)\s+but\s+${count}\s+must\s+be\s+${qualifier}`,
+    String.raw`(?:minimum(?:\s+number\s+of)?\s+)?${qualifier}\s+${bids}(?:\s+count)?(?:\s+(?:required|must be|is|from a))?\s*:?\s*(?:${threshold}\s*:?\s*)?${count}(?:\s+suppliers?)?`,
+  ]) {
+    for(const m of input.matchAll(new RegExp(String.raw`\b${form}\b`,"gi"))) {
+      const before=input.slice(0,m.index);
+      const range=/\b\d+\s*(?:or|to|[-–])\s*$/i.exec(before);
+      if(range) conflict(r,"minEligibleSuppliers",[span(range),span(m)]);
+      else if(!/\b(?:invite|inviting|contact|shortlist|approach|up to|maximum|no more than)(?:\s+(?:at least|a minimum of))?\s*$/i.test(before)
+        && !/^\s+to be invited\b/i.test(input.slice(m.index+m[0].length)))
+        put("minEligibleSuppliers",number(m[1]!),span(m));
+    }
   }
   if (review.minEligibleSuppliers.status==="unknown") {
     const m=/\b(?:at least|min(?:imum)?|need|get)\s+(?:\d+|two|three|four|five)\s+(?:quotes?|quotations?|bids?)\b/i.exec(input);
@@ -259,6 +281,9 @@ export function parseRequest(text: string, now = new Date()): ParseResponse {
     }
     put("deliverByDate", date >= today && !/^before/i.test(s.quote) ? date : undefined, s, !/\d{4}/.test(s.quote));
   }
+
+  const alternative=/\b(?:or|alternatively)\s+(?:by\s+)?\d{4}-\d{2}-\d{2}\b/i.exec(dates);
+  if (alternative && fields.deliverByDate) conflict(r,"deliverByDate",[...review.deliverByDate.sources,span(alternative)]);
 
   const relative = /\b(?:within|in(?: the next)?|deliver(?:y)?)\s+(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:(business|working)\s+)?(day|week|month)s?\b(?:\s+(?:of|after|from|following)\s+[^,.;\n]+)?/gi;
   for (const m of dates.matchAll(relative)) {

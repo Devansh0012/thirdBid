@@ -64,3 +64,9 @@ A runs the rules at 7e39e16. B runs working-tree rules. C uses OPENAI_MODEL (gpt
 Precision counts correct normalized values per proposal. Recall counts them per expected value. Exact value accuracy uses expected keys with a proposal as its denominator. All-fields accuracy requires no missed, wrong or additional values. A failed model-only call always fails this measure. Conflict and question measures are separate. The conservative critical silent count includes **every** wrong or additional policy value with no field-specific question. This overcounts relative to a reviewer who preregisters a narrower critical subset or acceptable alternatives. Provider recovery counts explicit rules fallback per failed live request. Median and nearest-rank p95 include processing and retries.
 
 Cost uses reported tokens including cache hits at 10% of standard input price. Missing cache details or unmeasured attempts make the request cost and complete-run average unknown. The conservative ledger debit remains separate. Invoice adjustments are outside this measure.
+
+## C6.5 additional development sample
+
+Use `--mode B --cases tests/eval/fresh.json` for the separate 62-case synthetic development sample. The default two-file set of 106 stays comparable. The new sample is offline only. Before tuning on this sample, c9994af scored 105/217 expected values, six wrong, 106 missed, no unsupported fills, 11/11 conflicts detected and 15/62 requests with all fields correct. It was authored after aggregate category feedback. It cannot substitute for a locked set.
+
+In review-v3, a model can locate evidence. The server requires an independently verified span, rejects conflicting context and keeps the buyer in control of the final policy. Model-only runs still use their own scope and values. Both modes have a 20 second provider time budget shared by retries. Ledger operations, local processing and backoff can add overhead.

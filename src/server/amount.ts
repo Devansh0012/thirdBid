@@ -12,7 +12,7 @@ export function rupeesToPaise(amount: string, unit = "rupees"): number | undefin
   return Number.isSafeInteger(paise) && paise > 0 ? paise : undefined;
 }
 
-export const perUnit = /^\s*\(?\s*(?:per\b(?:\s+[a-z]+)?|each\b|apiece\b|a\s+(?:unit|piece|pc|set|chair|item)\b|\/\s*[a-z]+)/i;
+export const perUnit = /^\s*\(?\s*(?:per\b(?:\s+[a-z-]+)?|each\b|apiece\b|a\s+[a-z-]+\b|\/\s*[a-z-]+)/i;
 export function isPerUnit(after: string) {
   return perUnit.test(after);
 }

@@ -324,3 +324,102 @@ it("C6.4 model-only respects proposed scope and dates even when the rules disagr
   setAiParserForTests(async()=>{throw {status:429};});
   expect(await modelOnly(text,new Date())).toMatchObject({fields:{},fallbackReason:"rate_limit"});
 });
+
+import fresh from "./fresh.json";
+it.each(fresh)("C6.5 $id",c=>{
+  const r=parseRequest(c.text,new Date("2026-12-21T08:00Z"));
+  expect(r.fields).toEqual(c.expected);
+  for(const [key,review] of Object.entries(r.review!)) {
+    if(c.conflicts?.includes(key)) expect(review.status).toBe("conflict");
+    else if(key in c.expected) expect(["stated","derived"]).toContain(review.status);
+    else expect(review.status).toBe("unknown");
+    for(const s of review.sources) expect(c.text.slice(s.start,s.end)).toBe(s.quote);
+  }
+});
+it.each(["Invite 4 qualified firms","3 bidders to invite","Get 2 bids","Minimum 4 quotations","Invite at least 4 eligible suppliers","Need 2 offers, possibly more"])("C6.5 avoids assuming a minimum from %s",text=>{
+  expect(parseRequest(text).fields.minEligibleSuppliers).toBeUndefined();
+});
+it.each(["8 boxes of paper at price per ream ₹80","14 pairs of shoes at ₹130 a shoe","6 visits at rate per hour ₹350","₹800 per box","8 chairs ₹50 per set"])("C6.5 asks before multiplying %s",text=>{
+  expect(parseRequest(text).review!.maxTotalPaise.status).toBe("conflict");
+});
+
+it.each([
+  "We already own 42 bamboo trays.",
+  "We rejected 42 bamboo trays.",
+  "Do not order 42 bamboo trays.",
+  "Our canteen considered 42 bamboo trays instead of 42 bamboo trays.",
+])("C6.5 rejects excluded or nonunique item evidence %s",async text=>{
+  setAiParserForTests(async()=>({output_parsed:{...starters[8]!.model,
+    item:{name:"bamboo trays",evidence:"42 bamboo trays"},quantity:{value:42,unit:"trays",evidence:"42 bamboo trays"}}}));
+  expect((await extractRequirements(text)).fields.quantity).toBeUndefined();
+});
+
+it.each([
+  ["Invite at least 3 eligible suppliers","3 eligible suppliers"],
+  ["No more than 3 eligible suppliers","3 eligible suppliers"],
+])("C6.5 quote verifier retains invitation context %s",async(text,evidence)=>{
+  setAiParserForTests(async()=>({output_parsed:{...starters[8]!.model,minEligibleSuppliers:{value:3,evidence}}}));
+  expect((await extractRequirements(text)).fields.minEligibleSuppliers).toBeUndefined();
+});
+
+it.each(["₹650 each excl GST","₹650 + GST","₹650 per month"])("C6.5 cannot strip qualifiers from %s",async phrase=>{
+  setAiParserForTests(async()=>({output_parsed:{...starters[8]!.model,budget:{amount:650,unit:"rupees",scope:"total",evidence:"₹650"}}}));
+  expect((await extractRequirements("12 chairs. "+phrase)).review?.maxTotalPaise.status).toBe("conflict");
+});
+
+it("C6.5 accepts a new calendar date only with matching delivery context",async()=>{
+  const evidence="2027-04-02";
+  setAiParserForTests(async()=>({output_parsed:{...starters[8]!.model,deliverBy:{kind:"absolute",amount:null,unit:null,date:evidence,evidence}}}));
+  for(const text of ["Quotes due "+evidence,"Payment on "+evidence,"Deliver after "+evidence,"Delivery on "+evidence+" or 2027-04-06"]) {
+    expect((await extractRequirements(text,new Date("2026-12-21"))).fields.deliverByDate,text).toBeUndefined();
+  }
+  const text="Must reach us no later than "+evidence;
+  const r=await extractRequirements(text,new Date("2026-12-21"));
+  expect(r.fields.deliverByDate).toBe(evidence);
+  expect(r.review?.deliverByDate.sources[0]?.quote).toBe(evidence);
+});
+
+it("C6.5 quote verification can add a separately priced total and never a unit estimate",async()=>{
+  const evidence="INR 3 lakh";
+  setAiParserForTests(async()=>({output_parsed:{...starters[8]!.model,budget:{amount:3,unit:"lakh",scope:"total",evidence}}}));
+  for (const text of ["Budget "+evidence+" excluding all taxes","Budget "+evidence+" + applicable GST","For the total "+evidence+" per annum"]) {
+    expect((await extractRequirements(text)).fields.maxTotalPaise,text).toBeUndefined();
+  }
+});
+
+// Untrusted, deliberately partial model output. No labels go into proposals.
+it.each([...cases,...cycle2,...fresh])("C6.5 mock hybrid preserves $id under partial proposals",async c=>{
+  const price=c.text.match(/₹[0-9,.]+/)?.[0];
+  const city=c.text.match(/Mumbai|Chennai|Kochi|Pune/)?.[0];
+  const invoice=c.text.match(/GST (?:bill|invoice)/i)?.[0];
+  const quantity=c.text.match(/(\d+) ([a-z]+)/i);
+  const x={...starters[8]!.model,
+    deliveryCity:city?{value:city,evidence:city}:null,
+    requireGstInvoice:invoice?{value:true,evidence:invoice}:null,
+    quantity:quantity?{value:Number(quantity[1]),unit:quantity[2],evidence:quantity[0]}:null,
+    budget:price && !/^\s*(?:k|L|cr|crore|lakh|thousand)\b/i.test(c.text.slice(c.text.indexOf(price)+price.length))?
+      {amount:Number(price.slice(1).replaceAll(",","")),unit:"rupees",scope:"total",evidence:price}:null,
+  };
+  setAiParserForTests(async()=>({output_parsed:x}));
+  const r=await extractRequirements(c.text,new Date("now" in c && c.now?c.now:"2026-12-21T08:00Z"));
+  expect(r.method).toBe("model");
+  expect(r.fields).toEqual(c.expected);
+});
+
+import OpenAI from "openai";
+it.each([
+  [new OpenAI.APIConnectionTimeoutError(),"timeout"],
+  [new OpenAI.APIUserAbortError(),"timeout"],
+  [new OpenAI.APIConnectionError({}),"http_error"],
+] as const)("F6.2 maps SDK transport exceptions to %s",async(error,reason)=>{
+  setAiParserForTests(async()=>{throw error;});
+  expect((await extractRequirements("12 chairs")).fallbackReason).toBe(reason);
+});
+it("F6.1 limits both app and isolated model-only extraction to 20 seconds",async()=>{
+  const {modelOnly}=await import("../../scripts/eval-model");
+  const deadlines:number[]=[];
+  setAiParserForTests(async args=>{deadlines.push(args.timeoutMs);return {output_parsed:null};});
+  await extractRequirements("12 chairs");
+  await modelOnly("12 chairs",new Date());
+  expect(deadlines).toEqual([20000,20000]);
+});
