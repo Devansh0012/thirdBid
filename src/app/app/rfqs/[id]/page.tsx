@@ -157,9 +157,11 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
         {cands && cands.candidates.length > 0 && (
           <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
             <input aria-label="Filter suppliers" className={cx(inputCls, "sm:flex-1")} placeholder="Filter by name, capability, location…" value={filter.q} onChange={(e) => setFilter({ ...filter, q: e.target.value })} />
-            <select aria-label="Relevance filter" className={cx(inputCls, "sm:w-40")} value={filter.relevance} onChange={(e) => setFilter({ ...filter, relevance: e.target.value })}>
-              <option value="all">All relevance</option><option value="high">High only</option><option value="medium">Medium and above</option>
-            </select>
+            {cands.candidates.some((c) => c.relevance) && (
+              <select aria-label="Relevance filter" className={cx(inputCls, "sm:w-40")} value={filter.relevance} onChange={(e) => setFilter({ ...filter, relevance: e.target.value })}>
+                <option value="all">All relevance</option><option value="high">High only</option><option value="medium">Medium and above</option>
+              </select>
+            )}
             <label className="flex items-center gap-2 whitespace-nowrap text-sm text-slate-600"><input type="checkbox" className="h-4 w-4 accent-slate-900" checked={filter.local} onChange={(e) => setFilter({ ...filter, local: e.target.checked })} />Near {view.policy.deliveryCity}</label>
           </div>
         )}

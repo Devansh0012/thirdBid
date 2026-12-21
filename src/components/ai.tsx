@@ -119,12 +119,12 @@ export function RfqDocumentCard({ rfqId, canGenerate }: { rfqId: string; canGene
   }
   return (
     <Card title="RFQ document" action={doc && <button className="text-xs font-semibold text-indigo-600 hover:underline" onClick={() => setShow(!show)}>{show ? "Hide" : "Show"}</button>}>
-      {doc === undefined && <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => load(false)} disabled={busy}>Load saved</Button>{canGenerate && <Button onClick={() => load(true)} disabled={busy}>{busy ? "Writing…" : "✦ Generate professional RFQ"}</Button>}</div>}
-      {doc === null && canGenerate && <Button onClick={() => load(true)} disabled={busy}>{busy ? "Writing…" : "✦ Generate professional RFQ"}</Button>}
+      {doc === undefined && <div className="flex flex-wrap gap-2"><Button variant="secondary" onClick={() => load(false)} disabled={busy}>Load saved</Button>{canGenerate && <Button onClick={() => load(true)} disabled={busy}>{busy ? "Preparing…" : "Prepare RFQ document"}</Button>}</div>}
+      {doc === null && canGenerate && <Button onClick={() => load(true)} disabled={busy}>{busy ? "Preparing…" : "Prepare RFQ document"}</Button>}
       {doc === null && !canGenerate && <p className="text-sm text-slate-500">No RFQ document yet.</p>}
       {err && <p className="mt-2 text-sm text-rose-700">{err}</p>}
       {doc && show && <div className="mt-2"><RfqDocumentView doc={doc} /></div>}
-      <p className="mt-3 text-xs text-slate-500">AI writes the wording. Quantities, amounts, dates and rules are inserted from the confirmed policy, and any AI text containing a figure not in the policy is replaced by the template.</p>
+      <p className="mt-3 text-xs text-slate-500">Built from a fixed template and the confirmed rules. No AI is involved, and nothing about suppliers or their quotes is sent anywhere.</p>
     </Card>
   );
 }
@@ -135,7 +135,7 @@ export function InsightsCard({ insights }: { insights: RfqInsights }) {
       <p className="text-sm text-slate-700">{insights.comparisonSummary}</p>
       <p className="mt-3 rounded-xl bg-slate-50 p-3 text-sm"><span className="font-semibold">Decision: </span>{insights.decisionSummary}</p>
       {!!insights.pointsToReview.length && <><p className="mt-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Points to review</p><ul className="mt-1 list-inside list-disc text-sm text-slate-700">{insights.pointsToReview.map((x, i) => <li key={i}>{x}</li>)}</ul></>}
-      <p className="mt-3 text-xs text-slate-500">Eligibility, totals and the recommendation are computed by Quotient’s rules engine; the summary only explains them. Figures not present in the computed results are rejected.</p>
+      <p className="mt-3 text-xs text-slate-500">Eligibility, totals and the recommendation are computed by Quotient’s rules engine; this summary is written by the same rules, not by AI. Supplier quotes never leave Quotient.</p>
     </Card>
   );
 }
