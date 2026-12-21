@@ -43,7 +43,7 @@ function Bell() {
   const unread = data?.unreadCount ?? 0;
   return (
     <div className="relative" ref={ref}>
-      <button aria-label={`Notifications, ${unread} unread`} onClick={() => setOpen(!open)} className="relative grid h-9 w-9 place-items-center rounded-xl text-slate-600 hover:bg-slate-100">
+      <button aria-label={unread > 0 ? `${unread > 9 ? "9+" : unread} unread notifications` : "Notifications"} onClick={() => setOpen(!open)} className="relative grid h-9 w-9 place-items-center rounded-xl text-slate-600 hover:bg-slate-100">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0" /></svg>
         {unread > 0 && <span className="absolute -right-0.5 -top-0.5 grid h-5 min-w-5 place-items-center rounded-full bg-rose-600 px-1 text-[10px] font-bold text-white">{unread > 9 ? "9+" : unread}</span>}
       </button>
@@ -106,7 +106,7 @@ function AccountMenu({ me, active, onSwitch, onSignOut }: { me: MeResponse; acti
   const name = me.user.fullName ?? me.user.email;
   return (
     <div className="relative" ref={ref}>
-      <button aria-label="Account menu" aria-expanded={open} onClick={() => setOpen(!open)} className="grid h-8 w-8 place-items-center rounded-full bg-slate-900 text-[11px] font-semibold text-white ring-2 ring-white hover:bg-slate-700">{initials(name)}</button>
+      <button aria-label={`${initials(name)}: account menu`} aria-expanded={open} onClick={() => setOpen(!open)} className="grid h-8 w-8 place-items-center rounded-full bg-slate-900 text-[11px] font-semibold text-white ring-2 ring-white hover:bg-slate-700">{initials(name)}</button>
       {open && (
         <div className="absolute right-0 z-40 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
           <div className="border-b border-slate-100 px-4 py-3">

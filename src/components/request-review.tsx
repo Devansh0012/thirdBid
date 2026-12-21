@@ -226,7 +226,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
   }
 
   const methodNote = !response ? null : response.method === "model"
-    ? `Read by AI (${response.ai?.model ?? "model"}) and checked against your words.`
+    ? `Read by Quotient’s rules and cross-checked by AI (${response.ai?.model ?? "model"}). Every value is tied to your words.`
     : response.fallbackReason && response.fallbackReason !== "not_configured"
       ? `AI reading was unavailable (${response.fallbackReason.replace("_", " ")}). Read by Quotient’s rules instead. Check every value.`
       : "Read by Quotient’s rules. Check every value.";
