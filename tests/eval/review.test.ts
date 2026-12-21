@@ -250,3 +250,61 @@ it.each([
   expect(r.fields).toEqual(fields);
   expect(r.questions).toEqual([]);
 });
+
+import cycle2 from "./cycle2.json";
+
+it.each(cycle2)("C6.4 review $id", c=>{
+  const r=parseRequest(c.text,new Date("2026-12-21T08:00:00Z"));
+  expect(r.fields).toEqual(c.expected);
+  for (const [key,f] of Object.entries(r.review!)) {
+    if (c.conflicts?.includes(key)) {
+      expect(f.status,key).toBe("conflict");
+      expect(f.question,key).toBeTruthy();
+    } else if (c.unknown?.includes(key)) expect(f.status,key).toBe("unknown");
+    for (const s of f.sources) expect(c.text.slice(s.start,s.end)).toBe(s.quote);
+  }
+  for(const kind of c.terms??[]) expect(r.commercialTerms).toContainEqual(expect.objectContaining({kind,enforced:false}));
+});
+
+it.each(["excl. GST","excl GST","GST extra","plus 18% GST","+ GST","excluding taxes","before GST","taxes extra","plus tax"])(
+  "C6.4 never treats an exclusive amount as inclusive: %s",basis=>{
+    for (const text of ["Budget ₹1.2 lakh "+basis,"10 chairs at ₹500 each "+basis,basis+": ₹50,000"]) {
+      const r=parseRequest(text);
+      expect(r.fields.maxTotalPaise,text).toBeUndefined();
+      expect(r.review?.maxTotalPaise.status,text).toBe("conflict");
+    }
+  });
+
+it("C6.4 keeps optional details and invoice requirements out of tax evidence",()=>{
+  const r=parseRequest("12 laptops. 16 GB RAM optional. Warranty + GST bill. Need at least 3 quotes.");
+  expect(r.fields).toEqual({quantity:12,itemDescription:"laptops",requireWarranty:true,requireGstInvoice:true});
+  expect(r.review?.minEligibleSuppliers.question).toBeTruthy();
+  expect(r.commercialTerms?.some(t=>t.kind==="tax_basis")).toBe(false);
+});
+
+it("C6.4 preserves a partial price as a decision when the order period is unclear",()=>{
+  for (const text of ["₹2 lakh per month for 3 months","Annual fee ₹3L plus GST","₹200/user/month","Rs 8000 monthly","₹12k p.m."]) {
+    const r=parseRequest(text);
+    expect(r.fields.maxTotalPaise,text).toBeUndefined();
+    expect(r.review?.maxTotalPaise.status,text).toBe("conflict");
+  }
+});
+
+it.each(["no 3 year warranty","without 3 yr warranty","3 year warranty optional"])("C6.4 omits a negative warranty spec %s",s=>{
+  const r=parseRequest("12 tablets, "+s);
+  expect(r.fields).toEqual({quantity:12,itemDescription:"tablets",requireWarranty:false});
+});
+it("C6.4 keeps an ambiguous numeric date unresolved with a competing date",()=>{
+  expect(parseRequest("Deliver by 05/06/2027 or by 2027-06-11").review?.deliverByDate.status).toBe("conflict");
+});
+
+it.each(["₹20k. GST extra","₹50k\n+ GST","₹2 lakh; excl. GST","₹700 each + GST bill required","Annual fee ₹3L"])("C6.4 separates cap and basis %s",text=>{
+  const r=parseRequest("20 chairs. "+text);
+  if (text.includes("bill")) expect(r.fields.maxTotalPaise).toBe(1400000);
+  else expect(r.review?.maxTotalPaise.status).toBe("conflict");
+});
+
+it("C6.4 shows per-unit evidence when finance gives a different upper bound",()=>{
+  const r=parseRequest(cycle2[0]!.text);
+  expect(r.review?.maxTotalPaise.sources.map(s=>s.quote)).toEqual(["Budget around 65k per laptop","₹15 lakh"]);
+});

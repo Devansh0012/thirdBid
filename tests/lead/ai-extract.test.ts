@@ -89,3 +89,17 @@ describe("AI extraction (generic categories)", () => {
     expect(Object.keys(r)).not.toContain("approve");
   });
 });
+
+it("C6.4 preserves the warranty duration and rejects optional or negated features", async()=>{
+  fake(base);
+  const r=await extractRequirements(CHAIRS.replace("mesh back","optional mesh back").replace("adjustable armrests","no adjustable armrests"),NOW);
+  expect(r.fields.itemDescription).toBe("ergonomic office chairs, 5-year warranty");
+  expect(r.specifications??[]).toEqual([]);
+  const full=await extractRequirements(CHAIRS,NOW);
+  expect(full.fields.itemDescription).toBe("ergonomic office chairs, 5-year warranty, Back: mesh, Armrests: adjustable");
+});
+
+it("C6.4 retains sourced details from the hybrid path without treating commercial terms as specs",async()=>{
+  fake({...base,specifications:[{name:"advance",value:"20%",evidence:"20% advance"}]});
+  expect((await extractRequirements(CHAIRS,NOW)).fields.itemDescription).toBe("ergonomic office chairs, 5-year warranty");
+});
