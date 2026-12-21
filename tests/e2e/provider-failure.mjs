@@ -50,7 +50,7 @@ try {
   // Quotient's own API refusing (rate limit) keeps the text and offers retry.
   let limited = null;
   for (let i = 0; i < 14 && !limited; i++) {
-    const r = await page.evaluate(async t => { const r = await fetch("/api/requests/parse", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: t }) }); return r.status; }, text);
+    const r = await page.evaluate(async t => { const me = await fetch("/api/me").then(r => r.json()); const r = await fetch("/api/requests/parse", { method: "POST", headers: { "content-type": "application/json", "x-quotient-org": me.activeOrgId, "x-quotient-user": me.user.id }, body: JSON.stringify({ text: t }) }); return r.status; }, text);
     if (r === 429) limited = i;
   }
   check("Quotient parse rate limit returns 429", limited !== null, `after ${limited} extra calls`);
