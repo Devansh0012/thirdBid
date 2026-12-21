@@ -77,29 +77,25 @@ describe("evidence verification", () => {
 });
 
 describe("discoverForRequest", () => {
-  it("LIVE search → AI query + verified relevance → persisted; next call returns the saved run as CACHED", async () => {
+  it("LIVE search → deterministic query + no model access → persisted; next call returns the saved run as CACHED", async () => {
     vi.stubEnv("CRUSTDATA_API_KEY", "k");
     const f = vi.fn().mockImplementation(async (url: string) => url.endsWith("/autocomplete")
       ? json({ suggestions: [{ value: "Furniture and Home Furnishings Manufacturing" }] })
       : json({ companies: [company(1, "Acme Seating", "Manufacturer of ergonomic office chairs."), company(2, "Far Away Traders", "General trading", "Delhi"), company(1, "Acme Seating", "dup")] }));
     setCrustdataFetchForTests(f as unknown as typeof fetch);
-    setAiParserForTests(async ({ format }) => {
-      const name = (format as { name: string }).name;
-      if (name === "discovery_query") return { output_parsed: { searchQuery: "office chair manufacturer", keywords: ["chairs"], industries: ["Furniture"] } };
-      return { output_parsed: { companies: [
-        { crustdataId: "1", relevance: "high", evidence: [{ claim: "Makes ergonomic chairs", field: "description", quote: "ergonomic office chairs" }, { claim: "Authorized dealer", field: "description", quote: "authorized dealer" }] },
-        { crustdataId: "2", relevance: "low", evidence: [] },
-      ] } };
-    });
+    const model = vi.fn(async()=>({output_parsed:null}));
+    setAiParserForTests(model);
     const r = await discoverForRequest({ orgId: ORG, requestId: REQ, userId: USER, req: policy, refresh: true });
     expect(r.status).toBe("LIVE");
-    expect(r.query).toMatchObject({ searchQuery: "office chair manufacturer", industries: ["Furniture and Home Furnishings Manufacturing"], generatedBy: "model" });
+    expect(model).not.toHaveBeenCalled();
+    expect(r.query).toMatchObject({searchQuery:"ergonomic office chairs supplier distributor manufacturer",generatedBy:"rules"});
+    expect(r.ai).toBeNull();
     expect(r.candidates.map((c) => c.name)).toEqual(["Acme Seating", "Far Away Traders"]); // de-duplicated, ranked
-    expect(r.candidates[0]!.evidence).toEqual([{ claim: "Makes ergonomic chairs", field: "description", quote: "ergonomic office chairs" }]);
+    expect(r.candidates[0]!).toMatchObject({relevance:null,evidence:[]});
     expect(r.candidates[0]!.reasons).toContain("Located in Pune");
     expect(r.searchId).toBeTruthy();
     const search = JSON.parse(f.mock.calls.find((c) => String(c[0]).endsWith("/company/search"))![1].body);
-    expect(search.filters.conditions[1]).toEqual({ field: "basic_info.industries", type: "in", value: ["Furniture and Home Furnishings Manufacturing"] });
+    expect(JSON.stringify(search)).not.toMatch(/Back: mesh|190000000|2027-01-09/);
     const again = await discoverForRequest({ orgId: ORG, requestId: REQ, userId: USER, req: policy });
     expect(again.status).toBe("CACHED");
     expect(again.candidates).toHaveLength(2);

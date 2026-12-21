@@ -28,11 +28,11 @@ describe("grounding guard", () => {
   });
 });
 
-describe("AI prose with deterministic fallbacks", () => {
-  it("supplier assist: uses AI prose when grounded, rejects invented figures", async () => {
+describe("C6.4 deterministic documents", () => {
+  it("supplier assist: ignores even plausible AI prose and rejects invented figures", async () => {
     setAiParserForTests(async () => ({ output_parsed: { overall: "Revise the advance to 25% and arrival to meet the deadline.", explanations: [{ rule: "ADVANCE", explanation: "The buyer allows up to 25% advance." }] } }));
     const ok = await generateSupplierAssist(P, bad);
-    expect(ok.ai).not.toBeNull();
+    expect(ok.ai).toBeNull();
     expect(ok.counteroffer?.changes.length).toBe(4);
     setAiParserForTests(async () => ({ output_parsed: { overall: "Offer a 10% discount to win.", explanations: [] } }));
     const rejected = await generateSupplierAssist(P, bad);
@@ -43,7 +43,7 @@ describe("AI prose with deterministic fallbacks", () => {
   it("RFQ document: commercial terms always come from the frozen policy", async () => {
     setAiParserForTests(async () => ({ output_parsed: { title: "RFQ: Storage racks", introduction: "We invite quotations.", scopeOfSupply: ["Supply and installation of racks"], technicalRequirements: [{ name: "Load", value: "500 kg per shelf" }], evaluationMethod: ["Lowest eligible total"], submissionInstructions: ["Use your private link"], notes: [] } }));
     const doc = await generateRfqDocument("Racks", P, "2026-12-20T10:00:00Z");
-    expect(doc.ai).not.toBeNull();
+    expect(doc.ai).toBeNull();
     expect(doc.commercialTerms.find((t) => t.name === "Maximum advance payment")?.value).toBe("25% of order value");
     setAiParserForTests(async () => ({ output_parsed: { title: "RFQ", introduction: "Budget is ₹99,99,999.", scopeOfSupply: [], technicalRequirements: [], evaluationMethod: [], submissionInstructions: [], notes: [] } }));
     expect((await generateRfqDocument("Racks", P, null)).ai).toBeNull();
@@ -55,8 +55,10 @@ describe("AI prose with deterministic fallbacks", () => {
       { supplierId: "s1", name: "Rack Co (fictional)", domain: null, source: "fictional", versions: [good], latest: good },
       { supplierId: "s2", name: "Shelf Ltd (fictional)", domain: null, source: "fictional", versions: [bad], latest: bad },
     ], decision: { status: "HOLD", reasons: ["INSUFFICIENT_ELIGIBLE"], eligibleCount: 1, message: "Only 1 eligible suppliers. Need 2." } } as unknown as BuyerRfqViewV2;
-    setAiParserForTests(null);
+    let attempts=0;
+    setAiParserForTests(async()=>{ attempts++; return {output_parsed:null}; });
     const r = await generateInsights(view);
+    expect(attempts).toBe(0);
     expect(r.ai).toBeNull();
     expect(r.decisionSummary).toMatch(/No award is possible/);
     expect(r.facts.map((f) => f.eligibility)).toEqual(["ELIGIBLE", "INELIGIBLE"]);
@@ -64,11 +66,12 @@ describe("AI prose with deterministic fallbacks", () => {
 });
 
 describe("supplier assist wording (QA 19 Dec)", () => {
-  it("sends plain-language term names to the model, never field identifiers", async () => {
+  it("sends no supplier material or policy to the model", async () => {
     let sent = "";
     setAiParserForTests(async ({ input }) => { sent = input; return { output_parsed: { overall: "Revise the advance payment to 25%.", explanations: [] } }; });
     await generateSupplierAssist(P, bad);
-    expect(sent).toContain("advance payment");
+    await generateRfqDocument("Racks",P,null);
+    expect(sent).toBe("");
     expect(sent).not.toMatch(/advancePercent|unitPricePaise|arrivalDate|manufacturerWarranty/);
   });
 });
