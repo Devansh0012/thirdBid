@@ -37,7 +37,11 @@
 | 21 Dec | Runner smoke `--mode C --limit 1` on dev case 1 | gpt-5.4-mini | 1 | **Failed** after 8.05 s, reason "error" | 0.0195 | unknown |
 | 21 Dec | Diagnosis: short request through the guarded parser | gpt-5.4-mini | 1 | OK 2.3 s, 626 in / 282 out | 0.0019 | ≈ 0.0019 |
 | 21 Dec | Diagnosis: dev case 1, 8 s and 30 s timeouts | gpt-5.4-mini | 2 | OK 7.93 s and 4.18 s; 1223 in / 782 and 656 out | 0.0091 | ≈ 0.0091 |
-| | **Cumulative** | | 6 | | **0.0306 of 10.00** | |
+| 21 Dec | v3 mode C (frozen c8f1a2f), 32 cases | gpt-5.4-mini | 32 | 0 provider failures; median 3.3 s, p95 5.5 s; **result invalid** (see F6.3) | 0.1226 | not reported by runner |
+| 21 Dec | Diagnosis: raw output for one v3 case | gpt-5.4-mini | 1 | All nine fields correct; evidence wrapped in quotation marks | 0.0046 | ≈ 0.0046 |
+| | **Cumulative** | | 39 | | **0.158 of 10.00** | |
+
+Finding F6.3 (blocker): the model wraps evidence in quotation marks, so the verbatim-evidence check discarded almost every model value (mode C 10/122). The C run is invalid and not reported as model quality. Fix assigned to sora (strip one balanced wrapper or added terminal mark, then exact match; count evidence rejections). B re-run on v3 after C6.5 tuning (second use of v3): 113/157 (72.0%), critical silent 1, ambiguities 16/18.
 
 Finding F6.1/F6.2: the 8 s extraction timeout is too tight (latency 4–8 s on one realistic request) and timeouts were reported as a generic "error". Fix assigned to sora before any comparison run.
 
