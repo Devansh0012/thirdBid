@@ -49,11 +49,12 @@ afterAll(async () => {
   rmSync(directory,{recursive:true,force:true});
 },30000);
 beforeEach(async () => {
+  vi.stubEnv("QUOTIENT_DEMO_MODE", "1");
   await db().query("TRUNCATE procurement_requests,suppliers,notifications,audit_logs CASCADE");
   vi.useFakeTimers({toFake:["Date"]});
   vi.setSystemTime(new Date("2026-12-19T08:00:00Z"));
 });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 function decision(id:string, who=finance, choice="APPROVE") {
   return decide(request(who,{decision:choice}),{params:Promise.resolve({id})});
@@ -554,4 +555,27 @@ it("F2.1 rejects bidding that closes on the next India date after delivery", asy
     message: "Bidding would close after the delivery date. Shorten the bidding window or move the delivery date.",
   } });
   expect(await (await round.read()).json()).toMatchObject({ state: "DRAFT", invitedCount: 0 });
+});
+
+it("Q3 rejects fictional or mixed rounds outside an isolated demo", async () => {
+  const round = await draft();
+  vi.stubEnv("QUOTIENT_DEMO_MODE", "");
+  await error(await round.start(), 422, "VALIDATION_FAILED");
+  vi.stubEnv("QUOTIENT_DEMO_MODE", "1");
+  await error(await round.start(suppliers.map((s,i) => i ? s : { ...s, source: "manual" })), 422, "VALIDATION_FAILED");
+  expect((await round.read()).status).toBe(200);
+  const manual = await round.start(suppliers.map(s => ({ ...s, source: "manual" })));
+  expect(manual.status).toBe(200);
+  const { invitations } = await manual.json();
+  const session = cookie(await redeem(request("", { token: invitations[0].token })));
+  expect((await (await own(request(session))).json()).demo).toBe(false);
+});
+
+it("Q3 exposes demo controls only on explicitly enabled all-fictional rounds", async () => {
+  vi.stubEnv("QUOTIENT_DEMO_MODE", "1");
+  const round = await setup();
+  const session = await round.login(0);
+  expect((await (await own(request(session))).json()).demo).toBe(true);
+  vi.stubEnv("QUOTIENT_DEMO_MODE", "");
+  expect((await (await own(request(session))).json()).demo).toBe(false);
 });

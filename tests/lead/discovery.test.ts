@@ -103,16 +103,69 @@ describe("discoverForRequest", () => {
     const again = await discoverForRequest({ orgId: ORG, requestId: REQ, userId: USER, req: policy });
     expect(again.status).toBe("CACHED");
     expect(again.candidates).toHaveLength(2);
+    expect(again.fetchedAt).toBe(r.fetchedAt);
+    expect(again).toMatchObject({ retryable: true, cacheAgeSeconds: expect.any(Number) });
   });
 
-  it("falls back to clearly labelled DEMO data when the provider fails and nothing is cached", async () => {
+  it("returns a retryable outage when the provider fails and nothing is cached", async () => {
     vi.stubEnv("CRUSTDATA_API_KEY", "k");
     setCrustdataFetchForTests(vi.fn().mockRejectedValue(new Error("down")) as unknown as typeof fetch);
     setAiParserForTests(null);
     const r = await discoverForRequest({ orgId: ORG, requestId: REQ, userId: USER, req: { ...policy, itemDescription: "industrial safety helmets" }, refresh: true });
-    expect(r.status).toBe("DEMO");
-    expect(r.label).toMatch(/fictional/);
+    expect(r).toMatchObject({ status: "UNAVAILABLE", candidates: [], retryable: true });
+    expect(r.label).toMatch(/retry/i);
     expect(r.errors[0]).toMatch(/network error|timeout/);
     expect(r.query.generatedBy).toBe("rules");
+  });
+});
+
+describe("Q3 isolation", () => {
+  const ctx = { orgId: ORG, requestId: REQ, userId: USER, req: policy, refresh: true };
+  it.each([
+    ["EMPTY", { companies: [] }],
+    ["UNAVAILABLE", { unexpected: true }],
+    ["UNAVAILABLE", { companies: [{ junk: true }] }],
+  ] as const)("returns %s for a search with no usable records", async (status, body) => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "test");
+    setAiParserForTests(null);
+    setCrustdataFetchForTests(async () => json(body));
+    const r = await discoverForRequest(ctx);
+    expect(r).toMatchObject({ status, candidates: [], searchId: null, retryable: true });
+    expect(JSON.stringify(r)).not.toMatch(/fictional|Northwind/);
+  });
+
+  it("does not fetch or reuse saved live results in explicit demo mode", async () => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "test");
+    vi.stubEnv("QUOTIENT_DEMO_MODE", "1");
+    const f = vi.fn(async () => json({ companies: [] }));
+    setCrustdataFetchForTests(f);
+    const parser = vi.fn(async () => ({ output_parsed: null }));
+    setAiParserForTests(parser);
+    const r = await discoverForRequest({ ...ctx, refresh: false });
+    expect(r.status).toBe("DEMO");
+    expect(r.label).toMatch(/fictional/i);
+    expect(r.candidates.length).toBeGreaterThan(0);
+    expect(r.candidates.every(c => c.source === "fictional")).toBe(true);
+    expect(f).not.toHaveBeenCalled();
+    expect(parser).not.toHaveBeenCalled();
+  });
+
+  it("disables implicit and production demo fallback even without a key", async () => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "");
+    setAiParserForTests(null);
+    expect(await discoverForRequest(ctx)).toMatchObject({ status: "NOT_CONFIGURED", candidates: [], retryable: false });
+    vi.stubEnv("QUOTIENT_DEMO_MODE", "1");
+    vi.stubEnv("NODE_ENV", "production");
+    expect(await discoverForRequest(ctx)).toMatchObject({ status: "NOT_CONFIGURED", candidates: [] });
+  });
+
+  it("skips an older saved DEMO search outside demo mode", async () => {
+    vi.stubEnv("CRUSTDATA_API_KEY", "");
+    setAiParserForTests(null);
+    const { db } = await import("@/server/db");
+    await db().query("DELETE FROM supplier_searches WHERE request_id=$1", [REQ]);
+    await db().query(`INSERT INTO supplier_searches(org_id,request_id,created_by,data_status,query,result)
+      VALUES ($1,$2,$3,'DEMO','{}',$4)`, [ORG,REQ,USER,{status:"DEMO",candidates:[{source:"fictional"}]}]);
+    expect(await discoverForRequest({ ...ctx, refresh: false })).toMatchObject({ status: "NOT_CONFIGURED", candidates: [] });
   });
 });
