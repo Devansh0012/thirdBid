@@ -11,6 +11,9 @@ const nonProduction = env !== "production";
 const nextConfig: NextConfig = {
   serverExternalPackages: ["better-sqlite3"],
   poweredByHeader: false,
+  // Ship the database CA certificate (public, not a secret) with every server function so
+  // PGSSLROOTCERT=certs/supabase-ca.crt resolves on Vercel.
+  outputFileTracingIncludes: { "/**": ["./certs/**"] },
   // Non-secret mode flags the UI needs (banners). Never put keys here.
   env: { NEXT_PUBLIC_QUOTIENT_ENV: env, NEXT_PUBLIC_QUOTIENT_AI_PROCESSING: process.env.QUOTIENT_AI_PROCESSING ?? "off" },
   async headers() {
