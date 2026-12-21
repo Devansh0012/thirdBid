@@ -5,6 +5,8 @@ import { createClient } from "@supabase/supabase-js";
 import { createJiti } from "jiti";
 import pg from "pg";
 
+const { startupEnvironment } = await createJiti(import.meta.url).import("../src/server/env.ts");
+startupEnvironment();
 const env = process.env;
 const SECRET = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
 if (env.NODE_ENV === "production" || env.VERCEL_ENV === "production" || env.ALLOW_DEV_SEED !== "1") {

@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import pg from "pg";
 import { createJiti } from "jiti";
 
+const { startupEnvironment } = await createJiti(import.meta.url).import("../src/server/env.ts");
+startupEnvironment();
 if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL for db:migrate");
 const { postgresConfig } = await createJiti(import.meta.url).import("../src/server/db.ts");
 const client = new pg.Client(postgresConfig(process.env.DATABASE_URL));

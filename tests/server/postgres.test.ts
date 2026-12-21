@@ -93,7 +93,7 @@ async function runSeedTwice(databaseUrl:string,pool:Pool) {
   try {
     const address=api.address();
     if (!address || typeof address==="string") throw new Error("Auth stand-in unavailable");
-    const env={...process.env,NODE_ENV:"development",ALLOW_DEV_SEED:"1",DATABASE_URL:databaseUrl,
+    const env={...process.env,NODE_ENV:"development",QUOTIENT_ENV:"demo",ALLOW_DEV_SEED:"1",DATABASE_URL:databaseUrl,
       NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:"+address.port,SUPABASE_SERVICE_ROLE_KEY:randomUUID(),
       APP_BASE_URL:"http://localhost:3000"};
     const command = (mode:"production"|"development") => promisify(execFile)(process.execPath,[join(process.cwd(),"scripts/seed.mjs")],{cwd,env:{...env,NODE_ENV:mode}});
