@@ -114,3 +114,33 @@ async function runSeedTwice(databaseUrl:string,pool:Pool) {
     rmSync(cwd,{recursive:true,force:true});
   }
 }
+
+it("Q3 blocks direct fixture entry before production data can be touched", async () => {
+  const { seedFixtures } = await import("../../scripts/fixtures");
+  const old = process.env.VERCEL_ENV;
+  try {
+    process.env.VERCEL_ENV = "production";
+    await expect(seedFixtures({ query: async () => { throw new Error("Unexpected SQL"); } },
+      { admin: randomUUID(), manager: randomUUID(), finance: randomUUID(), orbit: randomUUID() },
+      "http://localhost:3000")).rejects.toThrow(/Demo seed requires/);
+  } finally {
+    if (old === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = old;
+  }
+});
+
+it("Q3 seed requires matching explicit remote references for both services", async () => {
+  const { checkSeedTargets } = await import("../../scripts/fixtures");
+  const local = { NODE_ENV: "development", ALLOW_DEV_SEED: "1",
+    DATABASE_URL: "postgresql://127.0.0.1:5432/postgres", NEXT_PUBLIC_SUPABASE_URL: "http://localhost:54321" };
+  const remote = { ...local, DATABASE_URL: "postgresql://db.sample.supabase.co/postgres",
+    NEXT_PUBLIC_SUPABASE_URL: "https://sample.supabase.co" };
+  expect(() => checkSeedTargets(local)).not.toThrow();
+  expect(() => checkSeedTargets({ ...remote, ALLOW_REMOTE_DEMO_SEED: "sample" })).not.toThrow();
+  for (const e of [remote, { ...remote, ALLOW_REMOTE_DEMO_SEED: "other" },
+    { ...remote, DATABASE_URL: local.DATABASE_URL, ALLOW_REMOTE_DEMO_SEED: "sample" },
+    { ...local, DATABASE_URL: local.DATABASE_URL + "?host=other.invalid" },
+    { ...local, NODE_ENV: "production" }, { ...local, ALLOW_DEV_SEED: "" }]) {
+    expect(() => checkSeedTargets(e)).toThrow(/Demo seed requires/);
+  }
+});

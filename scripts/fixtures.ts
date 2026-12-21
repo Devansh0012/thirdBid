@@ -29,7 +29,26 @@ const rounds = [
 const suppliers = ["Aster Demo Systems","Birch Demo Hardware","Cobalt Demo Supply"];
 const day = 86400000;
 
+/** The CLI and direct fixture path must both opt in, before any write. */
+export function checkSeedTargets(env: Record<string,string | undefined>) {
+  const denied = new Error("Demo seed requires ALLOW_DEV_SEED=1 outside production and loopback targets or matching explicit demo project.");
+  if (env.ALLOW_DEV_SEED !== "1" || env.NODE_ENV === "production" || env.VERCEL_ENV === "production") throw denied;
+  let database: URL, auth: URL;
+  try {
+    database = new URL(env.DATABASE_URL ?? "");
+    auth = new URL(env.NEXT_PUBLIC_SUPABASE_URL ?? "");
+  } catch { throw denied; }
+  if (!["postgres:", "postgresql:"].includes(database.protocol) || database.search || database.hash ||
+      !["http:", "https:"].includes(auth.protocol) || auth.username || auth.password) throw denied;
+  const local = ["localhost","127.0.0.1","[::1]"];
+  if (local.includes(database.hostname) && local.includes(auth.hostname)) return;
+  const ref = env.ALLOW_REMOTE_DEMO_SEED;
+  if (!ref || !/^[a-z0-9]+$/.test(ref) || auth.protocol !== "https:" ||
+      auth.hostname !== ref + ".supabase.co" || database.hostname !== "db." + ref + ".supabase.co") throw denied;
+}
+
 export async function seedFixtures(sql: Sql, ids: Ids, origin: string) {
+  checkSeedTargets(process.env);
   await sql.query("SELECT pg_advisory_xact_lock(39832022)");
   for (const [id,name,slug] of [[acme,"Acme Technologies","acme-demo"],[orbit,"Orbit Technologies","orbit-demo"]]) {
     await sql.query("INSERT INTO organizations(id,name,slug) VALUES ($1,$2,$3) ON CONFLICT(id) DO NOTHING",[id,name,slug]);

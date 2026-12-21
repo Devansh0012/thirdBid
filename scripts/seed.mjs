@@ -7,7 +7,6 @@ import pg from "pg";
 
 const env = process.env;
 const SECRET = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY;
-const APP_URL = env.NEXT_PUBLIC_APP_URL || env.APP_BASE_URL || "http://localhost:3000";
 if (env.NODE_ENV === "production" || env.VERCEL_ENV === "production" || env.ALLOW_DEV_SEED !== "1") {
   throw new Error("Demo seed requires ALLOW_DEV_SEED=1 outside production.");
 }
@@ -16,11 +15,12 @@ if (!env.NEXT_PUBLIC_SUPABASE_URL || !SECRET || !env.DATABASE_URL) {
 }
 
 const jiti = createJiti(import.meta.url,{alias:{"@":fileURLToPath(new URL("../src",import.meta.url))}});
-const { accounts, seedFixtures } = await jiti.import("./fixtures.ts");
+const { accounts, seedFixtures, checkSeedTargets } = await jiti.import("./fixtures.ts");
+checkSeedTargets(env);
 const { postgres } = await jiti.import("../src/server/db.ts");
 const { auth: { admin } } = createClient(env.NEXT_PUBLIC_SUPABASE_URL,SECRET,
   {auth:{persistSession:false,autoRefreshToken:false}});
-const pool = new pg.Pool({connectionString:env.DATABASE_URL,max:1,ssl:/supabase\.(com|co)/.test(env.DATABASE_URL)?{rejectUnauthorized:false}:undefined});
+const pool = new pg.Pool({connectionString:env.DATABASE_URL,max:1,ssl:/supabase\.(com|co)/.test(env.DATABASE_URL)?{rejectUnauthorized:true}:undefined});
 try {
   await pool.query("SELECT id FROM procurement_requests LIMIT 0");
   const existing = new Map();
