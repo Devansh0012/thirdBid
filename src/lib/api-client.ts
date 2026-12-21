@@ -40,6 +40,7 @@ export const api = {
   inviteMember: (email: string, role: OrgRole) => post<MemberInvite>("/orgs/members/invites", { email, role }),
   acceptInvite: (token: string) => post<Membership>("/orgs/members/accept", { token }),
   updateMemberRole: (userId: string, role: OrgRole) => patch<OrgMember>(`/orgs/members/${userId}`, { role }),
+  removeMember: (userId: string) => call<{ removed: true; userId: string }>(`/orgs/members/${encodeURIComponent(userId)}`, { method: "DELETE" }),
   orgPolicy: () => call<OrgPolicyDefaults>("/orgs/policy"),
   saveOrgPolicy: (p: OrgPolicyDefaults) => put<OrgPolicyDefaults>("/orgs/policy", p),
   // dashboard + notifications
