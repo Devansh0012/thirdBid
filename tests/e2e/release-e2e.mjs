@@ -50,7 +50,8 @@ try {
       else if (k === "field-itemDescription") await manager.type("#" + k, "Laptop, 15-inch, 16 GB RAM");
       else await manager.type("#" + k, "3");
     }
-    await manager.type('input[maxlength="120"]', `E2E ${label} ${new Date().toISOString().slice(11, 19)}`);
+    await manager.$eval('input[maxlength="120"]', el => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set; set.call(el, ""); el.dispatchEvent(new Event("input", { bubbles: true })); });
+    await manager.type('input[maxlength="120"]', `E2E ${label} ${RUN}`);
     const calc = await manager.evaluate(() => document.body.innerText.includes("₹60,00,000"));
     await manager.$eval('input[type="checkbox"]', el => el.click());
     const saved = manager.waitForNavigation({ waitUntil: "networkidle0" });

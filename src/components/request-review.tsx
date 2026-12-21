@@ -104,7 +104,7 @@ function Control({ k, raw, onChange, id, invalid }: { k: PolicyKey; raw: string;
   }
   const common = { id, value: raw, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value), "aria-invalid": invalid || undefined, className: cx(inputCls, "num", invalid && "border-rose-400") };
   if (k === "deliverByDate") return <input type="date" {...common} />;
-  if (k === "maxTotalPaise") return <div className="flex items-center gap-2"><span className="text-slate-500" aria-hidden>₹</span><input inputMode="decimal" placeholder="e.g. 1300000" {...common} /></div>;
+  if (k === "maxTotalPaise") return <div className="flex items-center gap-2"><span className="text-slate-500" aria-hidden>₹</span><input inputMode="decimal" {...common} /></div>;
   if (k === "maxAdvancePercent") return <div className="flex items-center gap-2"><input inputMode="numeric" {...common} /><span className="text-slate-500" aria-hidden>%</span></div>;
   if (k === "quantity" || k === "minEligibleSuppliers") return <input inputMode="numeric" {...common} />;
   return <input {...common} />;
