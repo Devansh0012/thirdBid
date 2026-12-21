@@ -14,7 +14,7 @@ type Provenance = "stated" | "derived" | "unknown" | "conflict" | "buyer_edit" |
 type Correction = { source: "buyer_edit" | "org_default"; raw: string };
 type Corrections = Partial<Record<PolicyKey, Correction>>;
 type Read = { text: string; response: ParseResponse; at: string };
-type Draft = { text: string; title: string; corrections: Corrections; read: Read | null; reopened?: PolicyKey[]; proposals?: Partial<Record<PolicyKey, unknown>> };
+type Draft = { v: 2; text: string; title: string; corrections: Corrections; read: Read | null; reopened: PolicyKey[]; pinned: PolicyKey[]; proposals: Partial<Record<PolicyKey, unknown>> };
 
 const KEYS: PolicyKey[] = ["itemDescription", "quantity", "deliveryCity", "deliverByDate", "maxTotalPaise", "maxAdvancePercent", "requireWarranty", "requireGstInvoice", "minEligibleSuppliers"];
 export const LABELS: Record<PolicyKey, string> = {
@@ -127,6 +127,8 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
   const [proposals, setProposals] = useState<Partial<Record<PolicyKey, unknown>>>({});
   // Corrected fields whose evidence changed on a re-read. They count as undecided until the buyer acts again.
   const [reopened, setReopened] = useState<PolicyKey[]>([]);
+  // Fields shown as decisions for the current reading. Fixed until the next reading so nothing moves while edited.
+  const [pinned, setPinned] = useState<PolicyKey[]>([]);
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   const [active, setActive] = useState<PolicyKey | null>(null);
   const [editing, setEditing] = useState(true);
@@ -142,19 +144,23 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
     if (!draftKey) { setRestored(true); return; }
     try {
       const d = JSON.parse(sessionStorage.getItem(draftKey) ?? "null") as Draft | null;
-      const ok = d && typeof d.text === "string" && typeof d.title === "string" && typeof d.corrections === "object" && d.corrections !== null
-        && (d.read === null || (typeof d.read?.text === "string" && typeof d.read?.response?.fields === "object"));
-      if (d && !ok) sessionStorage.removeItem(draftKey);
-      if (d && ok) { setText(d.text); setTitle(d.title); setCorrections(d.corrections); setRead(d.read); setEditing(!d.read); setReopened(d.reopened ?? []); setProposals(d.proposals ?? {}); }
+      const isKeys = (x: unknown): x is PolicyKey[] => Array.isArray(x) && x.every(k => KEYS.includes(k as PolicyKey));
+      const okCorrections = (c: unknown): c is Corrections => !!c && typeof c === "object" && Object.entries(c as object).every(([k, v]) =>
+        KEYS.includes(k as PolicyKey) && !!v && typeof v === "object" && typeof (v as Correction).raw === "string" && ["buyer_edit", "org_default"].includes((v as Correction).source));
+      const ok = d && d.v === 2 && typeof d.text === "string" && typeof d.title === "string" && okCorrections(d.corrections) && isKeys(d.reopened) && isKeys(d.pinned)
+        && !!d.proposals && typeof d.proposals === "object" && (d.read === null || (typeof d.read?.text === "string" && typeof d.read?.response?.fields === "object"));
+      if (d && ok) { setText(d.text); setTitle(d.title); setCorrections(d.corrections); setRead(d.read); setEditing(!d.read); setReopened(d.reopened); setPinned(d.pinned); setProposals(d.proposals); }
+      // An older or damaged draft keeps only its text; nothing in it may count as reviewed.
+      else if (d) { sessionStorage.removeItem(draftKey); if (typeof (d as { text?: unknown }).text === "string") setText((d as { text: string }).text); }
     } catch { /* ignore a corrupt draft */ }
     setRestored(true);
   }, [draftKey]);
   useEffect(() => {
     if (!draftKey || !restored) return;
-    const d: Draft = { text, title, corrections, read, reopened, proposals };
+    const d: Draft = { v: 2, text, title, corrections, read, reopened, pinned, proposals };
     try { if (!text && !read) sessionStorage.removeItem(draftKey); else sessionStorage.setItem(draftKey, JSON.stringify(d)); }
     catch { /* storage unavailable or full: the draft stays in memory for this tab */ }
-  }, [draftKey, restored, text, title, corrections, read, reopened, proposals]);
+  }, [draftKey, restored, text, title, corrections, read, reopened, pinned, proposals]);
 
   const response = read?.response;
   const review = response?.review ?? emptyReview();
@@ -179,7 +185,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
   const provenance = (k: PolicyKey): Provenance => corrections[k]?.source ?? review[k].status;
   const open = KEYS.filter(k => (review[k].status === "conflict" && !corrections[k]) || reopened.includes(k) || proposals[k] !== undefined || !valid(k, values[k]));
   // Decisions are fixed per reading so a card never jumps lists while the buyer is typing in it.
-  const decisions = KEYS.filter(k => review[k].status === "conflict" || review[k].status === "unknown" || reopened.includes(k) || !valid(k, proposed(k)));
+  const decisions = KEYS.filter(k => review[k].status === "conflict" || review[k].status === "unknown" || pinned.includes(k) || reopened.includes(k) || !valid(k, proposed(k)));
   const resolved = KEYS.filter(k => !decisions.includes(k));
   const openDecisions = decisions.filter(k => open.includes(k));
   const candidate = Object.fromEntries(KEYS.map(k => [k, values[k]])) as Policy;
@@ -212,8 +218,10 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
       // Any corrected field whose evidence changed (new conflict, new or different source words) is reopened.
       const quotes = (rv?: FieldReview) => JSON.stringify((rv?.sources ?? []).map(x => x.quote));
       const again = KEYS.filter(k => corrections[k] && (r.review?.[k]?.status === "conflict" || quotes(r.review?.[k]) !== quotes(read?.response.review?.[k])));
-      setReopened(again);
+      // Keep anything still unresolved from earlier readings; only an explicit buyer action clears it.
+      setReopened(prev => [...new Set([...prev.filter(k => corrections[k]), ...again])]);
       setProposals(diff);
+      setPinned(prev => [...new Set([...prev.filter(k => corrections[k]), ...again, ...(Object.keys(diff) as PolicyKey[])])]);
       setRead({ text: sent, response: r, at: new Date().toISOString() });
       setEditing(false);
     } catch (e) {
@@ -288,7 +296,9 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
         )}
       </aside>
 
-      <section aria-label="Review" className="min-w-0">
+      <section aria-label="Review" className="min-w-0" aria-busy={busy}>
+        {/* While a reading is in flight every control is locked, so no decision can race the new evidence. */}
+        <fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0">
         {!read && !busy && <div className="rounded-lg border border-dashed border-slate-300 p-6 text-sm text-slate-600">Quotient will propose the rules from your words, show the words it relied on and ask about anything unclear. You confirm every rule before any supplier is invited.</div>}
         {!read && busy && <div className="space-y-3" aria-live="polite"><p className="text-sm text-slate-700">Reading your request…</p>{[0, 1, 2].map(i => <div key={i} className="h-10 animate-pulse rounded-md bg-slate-200/60" />)}</div>}
         {read && (
@@ -324,10 +334,11 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
                           <div className="min-w-[12rem] flex-1 sm:max-w-xs"><span className="sr-only">{LABELS[k]}</span><Control k={k} id={`field-${k}`} raw={raw} onChange={v => setRaw(k, v)} invalid={!!raw && !valid(k, fromRaw(k, raw))} /></div>
                           {offerDefault && <Button variant="secondary" onClick={() => setRaw(k, toRaw(k, def), "org_default")}>Use organisation default: {display(k, def)}</Button>}
                         </div>
-                        {reopened.includes(k) && (
+                        {(reopened.includes(k) || proposals[k] !== undefined) && (
                           <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-amber-950">
-                            Your text changed here since you set this value. Check it again.
-                            {valid(k, values[k]) && <button type="button" className="font-semibold underline" onClick={() => setReopened(r => r.filter(x => x !== k))}>Keep {display(k, values[k])}</button>}
+                            {reopened.includes(k) ? "Your text changed here since you set this value. Check it again." : `The new reading proposes ${display(k, proposals[k])}.`}
+                            {valid(k, values[k]) && <button type="button" className="font-semibold underline" onClick={() => { setReopened(r => r.filter(x => x !== k)); setProposals(p => { const n = { ...p }; delete n[k]; return n; }); }}>Keep {display(k, values[k])}</button>}
+                            {proposals[k] !== undefined && <button type="button" className="underline" onClick={() => { setCorrections(c => { const n = { ...c }; delete n[k]; return n; }); setReopened(r => r.filter(x => x !== k)); setProposals(p => { const n = { ...p }; delete n[k]; return n; }); }}>Use {display(k, proposals[k])} from the new reading</button>}
                           </p>
                         )}
                         {k === "itemDescription" && terms.some(t => t.kind === "multi_item") && <p className="mt-2 text-xs text-slate-700">Quotient compares one item per request. Choose one item here and create a separate request for the rest.</p>}
@@ -409,6 +420,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
             </section>
           </div>
         )}
+        </fieldset>
       </section>
     </div>
   );

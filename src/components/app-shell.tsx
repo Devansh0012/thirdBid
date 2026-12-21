@@ -162,9 +162,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => { setCollapsed(localStorage.getItem("thirdbid:sidebar") === "collapsed"); }, []);
   const toggleCollapsed = () => setCollapsed((c) => { localStorage.setItem("thirdbid:sidebar", c ? "open" : "collapsed"); return !c; });
 
+  const shownRef = useRef<{ userId: string; orgId: string } | null>(null);
   const refresh = useCallback(() => {
     api.me().then((m) => {
       if (!m.memberships.length || !m.activeOrgId) { router.replace("/onboarding"); return; }
+      // A different user or organisation than the one on screen: start this tab again rather than mixing data.
+      if (shownRef.current && (shownRef.current.userId !== m.user.id || shownRef.current.orgId !== m.activeOrgId)) { window.location.assign(`/app?changed=${shownRef.current.userId !== m.user.id ? "session" : "org"}`); return; }
+      shownRef.current = { userId: m.user.id, orgId: m.activeOrgId };
       // Set before children render: their effects run before this component's, and every call needs the headers.
       setShownSession({ userId: m.user.id, orgId: m.activeOrgId });
       setMe(m);

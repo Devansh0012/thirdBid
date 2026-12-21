@@ -29,6 +29,12 @@ const api = (page, path, init = {}) => page.evaluate(async (path, init) => {
 }, path, init);
 /** Every object anywhere in a JSON value. */
 const objects = v => v && typeof v === "object" ? [v, ...Object.values(v).flatMap(objects)] : [];
+const SENSITIVE = /paise|price|advance|eligib|finding|supplier|revision|bid|result|latest|decision|total/i;
+const ALLOWED = new Set(["eligibleCount", "minEligible"]);
+/** Keys anywhere under an object tied to an open round that could carry quote data. */
+const leakyKeys = o => objects(o).flatMap(x => Object.keys(x)).filter(k => SENSITIVE.test(k) && !ALLOWED.has(k));
+// Negative controls: the checker must catch a nested leak and a direct one.
+if (!leakyKeys({ id: "x", results: [{ latest: { totalPaise: 1 } }] }).length || !leakyKeys({ rfqId: "x", unitPricePaise: 1 }).length) throw new Error("Leak checker is broken");
 const clickText = (page, t) => page.evaluate(t => { const b = [...document.querySelectorAll("button")].find(b => b.textContent.trim().startsWith(t) && !b.disabled); b?.click(); return !!b; }, t);
 
 const browser = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox"] });
@@ -67,7 +73,7 @@ try {
     const id = manager.url().split("/").pop();
     const created = JSON.parse((await api(manager, `/api/rfqs/${id}`)).text);
     const p = created.policy ?? {};
-    check(`${label}: request created through review page with the confirmed policy`, /^[0-9a-f-]{36}$/.test(id) && calc && p.quantity === 50 && p.maxTotalPaise === 600_000_000 && p.maxAdvancePercent === 30 && p.requireWarranty === true && p.requireGstInvoice === true && p.minEligibleSuppliers === 3 && p.deliverByDate === delivery && p.deliveryCity === "Bengaluru",
+    check(`${label}: request created through review page with the confirmed policy`, /^[0-9a-f-]{36}$/.test(id) && calc && /laptop/i.test(p.itemDescription ?? "") && Object.keys(p).length === 9 && p.quantity === 50 && p.maxTotalPaise === 600_000_000 && p.maxAdvancePercent === 30 && p.requireWarranty === true && p.requireGstInvoice === true && p.minEligibleSuppliers === 3 && p.deliverByDate === delivery && p.deliveryCity === "Bengaluru",
       `decisions: ${open.slice(0, 60)} · ${JSON.stringify(p).slice(0, 160)}`);
     return id;
   }
@@ -93,7 +99,7 @@ try {
     const body = await res.json();
     const chosen = new Date(`${closeAt.slice(0, 16)}:00+05:30`).getTime();
     const drift = Math.abs(new Date(body.closesAt).getTime() - chosen);
-    check(`${label}: round opened with 3 private links, closing at the chosen IST minute`, res.status() === 200 && body.invitations?.length === 3 && drift < 60_000, `${res.status()} closes ${body.closesAt} drift ${Math.round(drift / 1000)} s`);
+    check(`${label}: round opened with 3 private links, closing at exactly the chosen IST minute`, res.status() === 200 && body.invitations?.length === 3 && drift === 0, `${res.status()} closes ${body.closesAt} drift ${Math.round(drift / 1000)} s`);
     await manager.screenshot({ path: `${out}/${label}-opened-1440.png`, fullPage: true });
     return { closesAt: body.closesAt, links: body.invitations.map(i => base + i.url) };
   }
@@ -158,7 +164,7 @@ try {
     const dashRes = await api(manager, "/api/dashboard");
     const dash = JSON.parse(dashRes.text);
     const tied = objects(dash).filter(o => Object.values(o).includes(id));
-    const priced = tied.filter(o => Object.keys(o).some(k => /paise|price|advance|eligib|finding|supplier/i.test(k) && !["eligibleCount", "minEligible"].includes(k)));
+    const priced = tied.filter(o => leakyKeys(o).length);
     const names = [`Birch Hardware ${label} ${RUN}`, `Cobalt Supply ${label} ${RUN}`, `(${label} ${RUN})`].filter(n => JSON.stringify(dash).includes(n));
     check(`${label}: dashboard API while open has no amounts or supplier names for this round`, dashRes.status === 200 && tied.length > 0 && priced.length === 0 && names.length === 0, `objects ${tied.length}, priced ${priced.length}, names ${names.join("|") || "none"}`);
     const supB = await api(rounds[label].B.page, "/api/supplier/rfq");
@@ -207,12 +213,12 @@ try {
   await api(finance, "/api/me"); // primes this tab's session headers
   const [d1, d2] = await finance.evaluate(async id => Promise.all([1, 2].map(() => fetch(`/api/approvals/${id}/decision`, { method: "POST", headers: { "content-type": "application/json", ...window.__shown }, body: JSON.stringify({ decision: "APPROVE" }) }).then(async r => ({ status: r.status, body: await r.json() })))), approval.id);
   const po1 = d1.body.order?.poNumber, po2 = d2.body.order?.poNumber;
-  check("two simultaneous approvals return one PO", po1 && po1 === po2, `${d1.status}/${d2.status} ${po1} ${po2}`);
+  check("two simultaneous approvals both succeed and return one PO", d1.status === 200 && d2.status === 200 && po1 && po1 === po2, `${d1.status}/${d2.status} ${po1} ${po2}`);
   await finance.reload({ waitUntil: "networkidle0" });
   const again = await api(finance, `/api/approvals/${approval.id}/decision`, { method: "POST", body: JSON.stringify({ decision: "APPROVE" }) });
   const orders = JSON.parse((await api(finance, "/api/orders")).text);
   const forRfq = orders.filter(o => o.rfqId === orderId);
-  check("repeat approval after refresh returns the same single order", forRfq.length === 1 && forRfq[0].poNumber === po1 && (again.status === 200 ? JSON.parse(again.text).order?.poNumber === po1 : again.status === 409), `${again.status} orders=${forRfq.length}`);
+  check("repeat approval after refresh returns the same single order", forRfq.length === 1 && forRfq[0].poNumber === po1 && again.status === 200 && JSON.parse(again.text).order?.poNumber === po1, `${again.status} orders=${forRfq.length}`);
   check("order record is a sandbox PO for ₹52,00,000 with ₹15,60,000 upfront", forRfq[0]?.poNumber?.startsWith("SANDBOX-") && forRfq[0].totalPaise === 520_000_000 && forRfq[0].advancePaise === 156_000_000, JSON.stringify(forRfq[0] ?? {}).slice(0, 160));
   await finance.goto(`${base}/app/orders/${encodeURIComponent(po1)}`, { waitUntil: "networkidle0" });
   await finance.screenshot({ path: `${out}/po-390.png`, fullPage: true });

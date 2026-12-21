@@ -72,7 +72,28 @@ try {
     await new Promise(r => setTimeout(r, 400));
     const reopen = await page.evaluate(() => ({ text: document.body.innerText, cb: document.querySelector('#confirm ~ label input[type="checkbox"], input[type="checkbox"]')?.disabled }));
     check(`${width}: R5-02 decided field reopens when its evidence changes`, /changed here since you set this value/.test(reopen.text) && reopen.cb === true);
-    // Keyboard: Tab reaches the read button region and decision inputs
+    // R5b: removing the evidence and re-reading twice must not clear a reopened decision without a buyer action.
+    for (let n = 0; n < 2; n++) {
+      if (width === 390) await clickText(page, "Show original request");
+      await clickText(page, "Edit text");
+      await page.$eval("#request-text", el => { const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set; set.call(el, el.value.replace(" Warranty not needed.", "") + (el.value.endsWith(" ") ? "" : " ")); el.dispatchEvent(new Event("input", { bubbles: true })); });
+      await clickText(page, "Read again");
+      await new Promise(r => setTimeout(r, 400));
+    }
+    const still = await page.evaluate(() => ({ text: document.body.innerText, cb: document.querySelector('input[type="checkbox"]')?.disabled }));
+    check(`${width}: R5b reopened decision survives later re-reads until the buyer acts`, /changed here since you set this value/.test(still.text) && still.cb === true);
+    // Keyboard: an evidence highlight is reachable with Tab and Enter selects its field.
+    if (width === 1440) {
+      await page.goto(base + "/try", { waitUntil: "networkidle0" });
+      await clickText(page, "Read request");
+      await page.waitForSelector("#decisions");
+      let reached = null;
+      for (let i = 0; i < 40 && !reached; i++) { await page.keyboard.press("Tab"); reached = await page.evaluate(() => document.activeElement?.tagName === "MARK" ? document.activeElement.textContent : null); }
+      if (reached) await page.keyboard.press("Enter");
+      const focused = await page.evaluate(() => document.activeElement?.id ?? "");
+      check(`${width}: Tab reaches an evidence highlight and Enter moves to its field`, !!reached && focused.startsWith("field-"), `${reached} → ${focused}`);
+    }
+    // Layout
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(`${width}: no horizontal overflow`, overflow <= 0, `${overflow}px`);
     await page.close();

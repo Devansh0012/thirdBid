@@ -29,14 +29,16 @@ for (const variant of ["baseline", "candidate"].filter(v => run[v])) {
       const got = out.fields[k];
       const crit = c.critical?.includes(k);
       const forbidden = c.forbid && k in c.forbid && norm(got) === norm(c.forbid[k]);
-      const accepted = (c.accept?.[k] ?? []).some(a => norm(a) === norm(got));
+      const accepted = !forbidden && (c.accept?.[k] ?? []).some(a => norm(a) === norm(got));
       if (exp === "unknown") {
         if (got !== undefined && !accepted) { t.unsupportedFills++; if (crit) t.criticalSilentWrong++; lines.push(`${c.id} ${k}: filled ${JSON.stringify(got)} where unknown expected${crit ? " [CRITICAL]" : ""}`); }
         continue;
       }
       if (exp === "conflict") {
         t.ambiguities++;
-        if (surfaced(k) || accepted) t.ambiguitiesSurfaced++;
+        if (forbidden) { t.criticalSilentWrong++; lines.push(`${c.id} ${k}: FORBIDDEN value ${JSON.stringify(got)} [CRITICAL]`); }
+        else if (surfaced(k)) t.ambiguitiesSurfaced++;
+        else if (accepted) { t.acceptedInsteadOfAsking = (t.acceptedInsteadOfAsking ?? 0) + 1; lines.push(`${c.id} ${k}: filled ${JSON.stringify(got)} instead of asking (pre-registered acceptable, not counted as surfaced)`); }
         else { if (crit) t.criticalSilentWrong++; lines.push(`${c.id} ${k}: ambiguity not surfaced, got ${JSON.stringify(got)}${crit ? " [CRITICAL]" : ""}`); }
         continue;
       }
@@ -61,7 +63,7 @@ for (const variant of ["baseline", "candidate"].filter(v => run[v])) {
   const pct = (a, b) => b ? (100 * a / b).toFixed(1) + "%" : "n/a";
   console.log(`\n== ${variant} ==`);
   console.log(`stated unambiguous values correct: ${t.statedCorrect}/${t.statedExpected} (${pct(t.statedCorrect, t.statedExpected)}) · missed ${t.missed} · silently wrong ${t.wrong}`);
-  console.log(`critical silent errors: ${t.criticalSilentWrong} · ambiguities surfaced: ${t.ambiguitiesSurfaced}/${t.ambiguities} · unsupported autofills: ${t.unsupportedFills}`);
+  console.log(`critical silent errors: ${t.criticalSilentWrong} · ambiguities surfaced: ${t.ambiguitiesSurfaced}/${t.ambiguities}${t.acceptedInsteadOfAsking ? ` (+${t.acceptedInsteadOfAsking} filled with a pre-registered acceptable value)` : ""} · unsupported autofills: ${t.unsupportedFills}`);
   const pass = t.statedExpected > 0 && t.criticalSilentWrong === 0 && t.statedCorrect / t.statedExpected >= 0.95 && t.ambiguitiesSurfaced === t.ambiguities;
   if (variant === "candidate" && !pass) failed = true;
   console.log(`gate (0 critical silent, ≥95% stated, all ambiguities): ${pass ? "PASS" : "FAIL"}`);

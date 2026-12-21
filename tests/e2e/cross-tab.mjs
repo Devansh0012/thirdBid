@@ -43,15 +43,22 @@ try {
   const body = await saved.json().catch(() => ({}));
   await a.waitForFunction(() => location.search.includes("changed=org"), { timeout: 10000 }).catch(() => {});
   check("tab A showed Org One", shownOrg);
-  check("save from the stale tab is refused (409; code ORG_CHANGED asserted in server tests, body unreadable after the tab reloads)", saved.status() === 409 && (body.error?.code ?? "ORG_CHANGED") === "ORG_CHANGED", `${saved.status()} ${JSON.stringify(body).slice(0, 80)}`);
+  check("save from the stale tab is refused (status-only: 409; the code ORG_CHANGED is asserted in server tests because the body is unreadable after the reload)", saved.status() === 409, `${saved.status()} ${JSON.stringify(body).slice(0, 80)}`);
   check("stale tab reloads and says why", a.url().includes("changed=org") && /changed in another tab/.test(await a.evaluate(() => document.body.innerText)), a.url());
   const twoList = await b.evaluate(() => fetch("/api/me").then(r => r.json()).then(me => fetch("/api/rfqs", { headers: { "x-quotient-org": me.activeOrgId, "x-quotient-user": me.user.id } })).then(r => r.json()));
   check("nothing was created in Org Two", Array.isArray(twoList) && twoList.length === 0, JSON.stringify(twoList).slice(0, 80));
-  // UI switch broadcasts to other tabs.
+  // Real UI switch in tab B (account menu) must reload tab A onto the organisation B chose.
   await a.goto(base + "/app", { waitUntil: "networkidle0" });
-  const nav = a.waitForNavigation({ timeout: 8000 }).catch(() => null);
-  await b.evaluate(() => { const c = new BroadcastChannel("quotient-session"); c.postMessage({ kind: "org" }); c.close(); });
+  await b.goto(base + "/app", { waitUntil: "networkidle0" });
+  const before = await b.evaluate(() => fetch("/api/me").then(r => r.json()).then(m => m.activeOrgId));
+  const target = before === orgTwo ? one.memberships[0].orgId : orgTwo;
+  const targetName = target === orgTwo ? "Org Two Industries" : "Org One Traders";
+  const nav = a.waitForNavigation({ timeout: 10000 }).catch(() => null);
+  await b.click('button[aria-label$="account menu"]');
+  await b.evaluate(name => [...document.querySelectorAll("button")].find(x => x.textContent.includes(name))?.click(), targetName);
   await nav;
-  check("an organisation switch in one tab reloads the other", a.url().includes("changed=org"), a.url());
+  await a.waitForFunction(n => document.body.innerText.includes(n), { timeout: 10000 }, targetName).catch(() => {});
+  const after = await a.evaluate(() => fetch("/api/me").then(r => r.json()).then(m => m.activeOrgId));
+  check("switching organisation in tab B's menu reloads tab A onto the chosen organisation", a.url().includes("changed=org") && after === target && (await a.evaluate(n => document.body.innerText.includes(n), targetName)), `${a.url()} → ${targetName}`);
 } catch (e) { check("script error", false, e.stack); }
 finally { await browser.close(); console.log(`${results.filter(Boolean).length}/${results.length} passed`); process.exitCode = results.every(Boolean) ? 0 : 1; }

@@ -15,11 +15,15 @@ const EXAMPLES: { label: string; text: string }[] = [
 export default function NewRequest() {
   const router = useRouter();
   const { can, me, active } = useSession();
-  const [defaults, setDefaults] = useState<Partial<Policy> | null>(null);
+  // Defaults are tagged with the organisation they came from; a late answer for another org is never used.
+  const [defaults, setDefaults] = useState<{ orgId: string; values: Partial<Policy> } | null>(null);
   useEffect(() => {
     if (!can("rfq.write")) { router.replace("/app/rfqs"); return; }
-    api.orgPolicy().then(({ financeApprovalRequired: _, ...d }) => setDefaults(d)).catch(() => setDefaults(null));
-  }, [can, router]);
+    let live = true;
+    const orgId = active.orgId;
+    api.orgPolicy().then(({ financeApprovalRequired: _, ...d }) => { if (live) setDefaults({ orgId, values: d }); }).catch(() => { if (live) setDefaults(null); });
+    return () => { live = false; };
+  }, [can, router, active.orgId]);
 
   return (
     <>
@@ -29,7 +33,7 @@ export default function NewRequest() {
         key={`${me.user.id}:${active.orgId}`}
         draftKey={`quotient:draft:new-request:${me.user.id}:${active.orgId}`}
         parse={async text => { try { return await api.parse(text); } catch (e) { if (handleAuthError(e)) throw new Error("Your session ended. Sign in again."); throw e; } }}
-        defaults={defaults}
+        defaults={defaults?.orgId === active.orgId ? defaults.values : null}
         examples={EXAMPLES}
         onSave={async input => { const { id } = await api.createRfq(input); router.push(`/app/rfqs/${id}`); }}
       />

@@ -20,6 +20,7 @@ try {
   const text = "We need 12 office chairs for Pune by 30 January 2027. Budget ₹1.2 lakh. No advance. GST invoice required.";
   await page.type("#request-text", text);
 
+  const callsBefore = (await (await fetch("http://127.0.0.1:54400/__calls")).json()).length;
   await mode("fail");
   let parsed = page.waitForResponse(r => r.url().endsWith("/api/requests/parse"));
   await clickText(page, "Read request");
@@ -28,7 +29,7 @@ try {
   let note = await page.evaluate(() => document.body.innerText.match(/AI reading was unavailable[^\n]*/)?.[0] ?? "");
   check("OpenAI 503: request still read by rules, buyer told why", res.status() === 200 && body.method === "rules" && body.fallbackReason === "http_error" && /unavailable/.test(note), `${body.fallbackReason} · ${note}`);
   const calls = await (await fetch("http://127.0.0.1:54400/__calls")).json();
-  check("OpenAI 503: values still proposed with sources, and the fake provider was really called", body.fields.quantity === 12 && body.fields.maxTotalPaise === 12_000_000 && body.review?.quantity?.sources?.length > 0 && body.review?.maxTotalPaise?.sources?.length > 0 && calls.some(c => c.mode === "fail"), `${JSON.stringify(body.fields)} · provider calls ${calls.length}`);
+  check("OpenAI 503: values still proposed with sources, and the fake provider was really called", body.fields.quantity === 12 && body.fields.maxTotalPaise === 12_000_000 && body.review?.quantity?.sources?.length > 0 && body.review?.maxTotalPaise?.sources?.length > 0 && calls.slice(callsBefore).some(c => c.mode === "fail"), `${JSON.stringify(body.fields)} · provider calls ${calls.length}`);
   await page.screenshot({ path: `${out}/openai-503-1440.png`, fullPage: true });
 
   await mode("ratelimit");
