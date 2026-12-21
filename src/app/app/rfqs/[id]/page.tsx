@@ -381,9 +381,11 @@ function ResultsPanel({ view, onChange }: { view: BuyerRfqView; onChange: () => 
         <Card className={cx(d.status === "HOLD" ? "border-amber-300" : "border-emerald-300")}>
           {d.status === "HOLD" ? (
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">On hold · no order can be issued</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">On hold · no order can be approved</p>
               <p className="mt-1 text-lg font-semibold">{d.message}</p>
-              <p className="mt-1 text-sm text-slate-600">{d.eligibleCount} eligible of {view.policy.minEligibleSuppliers} required. To get more bids, open a new round. The threshold is never lowered automatically.</p>
+              <p className="mt-1 text-sm text-slate-700">{d.reasons.includes("TIE_FOR_LOWEST") ? "Two eligible quotes have the same lowest total. Quotient never breaks a tie automatically." : `${d.eligibleCount} eligible of ${view.policy.minEligibleSuppliers} required. Quotient never lowers this threshold automatically.`} This request stays on record as it is.</p>
+              <p className="mt-2 text-sm text-slate-700"><b>Next step:</b> {d.reasons.includes("TIE_FOR_LOWEST") ? "decide outside Quotient with your approver, or run a new request with the tied suppliers." : "start a new request and invite more suppliers."}</p>
+              {can("rfq.write") && <Link href="/app/rfqs/new" className="mt-3 inline-flex h-9 items-center rounded-md border border-slate-300 bg-white px-3 text-sm font-semibold hover:bg-slate-100">Start a new request</Link>}
             </div>
           ) : (
             <div className="space-y-3">

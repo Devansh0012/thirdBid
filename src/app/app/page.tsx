@@ -110,7 +110,7 @@ export default function Dashboard() {
               <Metric label="Requests open or in draft" value={d.counts.open + d.counts.draft} sub={`${d.counts.open} open · ${d.counts.draft} draft`} href="/app/rfqs" />
               <Metric label="Waiting for approval" value={d.counts.pendingApprovals} href="/app/approvals" />
               <Metric label="Approved order records" value={d.approvedValuePaise != null ? formatLakh(d.approvedValuePaise) : formatLakh(d.spend.orderedTotalPaise)} sub={`${d.spend.orderedCount} sandbox orders`} href="/app/orders" />
-              <Metric label="Quotes fixed after a finding" value={d.policy.revisionsAfterFinding} sub={`of ${d.policyViolations ?? d.policy.ineligibleQuotes} that broke a rule (closed rounds)`} />
+              <Metric label="Supplier revisions after a finding" value={d.policy.revisionsAfterFinding} sub="closed rounds" />
             </div>
           </section>
           <Card title="Recent requests" action={<Link href="/app/rfqs" className="text-sm font-medium text-slate-700 underline-offset-2 hover:underline">All requests</Link>}>
