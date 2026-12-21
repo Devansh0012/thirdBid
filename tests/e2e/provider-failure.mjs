@@ -27,7 +27,8 @@ try {
   await page.waitForSelector("#rules");
   let note = await page.evaluate(() => document.body.innerText.match(/AI reading was unavailable[^\n]*/)?.[0] ?? "");
   check("OpenAI 503: request still read by rules, buyer told why", res.status() === 200 && body.method === "rules" && body.fallbackReason === "http_error" && /unavailable/.test(note), `${body.fallbackReason} · ${note}`);
-  check("OpenAI 503: values still proposed with sources", body.fields.quantity === 12 && body.fields.maxTotalPaise === 12_000_000, JSON.stringify(body.fields));
+  const calls = await (await fetch("http://127.0.0.1:54400/__calls")).json();
+  check("OpenAI 503: values still proposed with sources, and the fake provider was really called", body.fields.quantity === 12 && body.fields.maxTotalPaise === 12_000_000 && body.review?.quantity?.sources?.length > 0 && body.review?.maxTotalPaise?.sources?.length > 0 && calls.some(c => c.mode === "fail"), `${JSON.stringify(body.fields)} · provider calls ${calls.length}`);
   await page.screenshot({ path: `${out}/openai-503-1440.png`, fullPage: true });
 
   await mode("ratelimit");
@@ -35,7 +36,7 @@ try {
   parsed = page.waitForResponse(r => r.url().endsWith("/api/requests/parse"));
   await clickText(page, "Read again");
   body = await (await parsed).json();
-  check("OpenAI 429: falls back with rate_limit or http_error reason", body.method === "rules" && ["rate_limit", "http_error"].includes(body.fallbackReason), body.fallbackReason);
+  check("OpenAI 429: falls back with the rate_limit reason", body.method === "rules" && body.fallbackReason === "rate_limit", body.fallbackReason);
 
   await mode("ok");
   await clickText(page, "Edit text");

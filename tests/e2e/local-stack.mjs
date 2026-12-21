@@ -32,9 +32,8 @@ if (fresh) {
     CREATE PUBLICATION supabase_realtime;`);
 }
 execFileSync(process.execPath, [join(root, "scripts/migrate.mjs")], { env: { ...process.env, DATABASE_URL: url }, stdio: "inherit" });
-const auth = await startLocalAuth({ port: authPort, pool });
-
-const secret = "local-secret-" + randomBytes(8).toString("hex");
+const secret = "local-secret-" + randomBytes(16).toString("hex");
+const auth = await startLocalAuth({ port: authPort, pool, secret });
 const env = {
   NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${authPort}`,
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "local-publishable-key",

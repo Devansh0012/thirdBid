@@ -45,6 +45,8 @@ export default function Dashboard() {
   const { me, active, can } = useSession();
   const [d, setD] = useState<DashboardResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [changed, setChanged] = useState<string | null>(null);
+  useEffect(() => { setChanged(new URLSearchParams(window.location.search).get("changed")); }, []);
   const load = useCallback(() => api.dashboard().then((x) => { setD(x); setError(null); }).catch((e) => { if (!handleAuthError(e)) setError(`${(e as Error).message} Retrying automatically.`); }), []);
   useEffect(() => { load(); const t = setInterval(load, 5000); return () => clearInterval(t); }, [load]);
 
@@ -66,6 +68,7 @@ export default function Dashboard() {
         </div>
         {can("rfq.write") && <Link href="/app/rfqs/new" className="inline-flex h-10 items-center justify-center rounded-md bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800">New request</Link>}
       </div>
+      {changed && <div role="status" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">{changed === "org" ? "Your organisation was changed in another tab, so this tab reloaded to show it." : "The signed-in account changed in another tab, so this tab reloaded."} Check anything you were editing.</div>}
       <ErrorBanner error={error} />
       {!d && !error && <Skeleton />}
       {d && actions && (

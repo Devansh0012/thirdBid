@@ -18,10 +18,17 @@ const delivery = istNow(60 * 24 * 21).slice(0, 10); // three weeks out
 const arrival = istNow(60 * 24 * 18).slice(0, 10);
 const RUN = Date.now().toString(36);
 const LONG = "Shri Venkateshwara Precision Engineering & Industrial Automation Solutions Private Limited";
+// Same headers the app sends: the user and organisation this tab shows (contract C5.1).
 const api = (page, path, init = {}) => page.evaluate(async (path, init) => {
-  const r = await fetch(path, { ...init, headers: { "content-type": "application/json" }, credentials: "same-origin" });
+  if (window.__shown === undefined) {
+    const me = await fetch("/api/me").then(r => r.ok ? r.json() : null).catch(() => null);
+    window.__shown = me?.activeOrgId ? { "x-quotient-org": me.activeOrgId, "x-quotient-user": me.user.id } : null;
+  }
+  const r = await fetch(path, { ...init, headers: { "content-type": "application/json", ...(window.__shown ?? {}) }, credentials: "same-origin" });
   return { status: r.status, text: await r.text() };
 }, path, init);
+/** Every object anywhere in a JSON value. */
+const objects = v => v && typeof v === "object" ? [v, ...Object.values(v).flatMap(objects)] : [];
 const clickText = (page, t) => page.evaluate(t => { const b = [...document.querySelectorAll("button")].find(b => b.textContent.trim().startsWith(t) && !b.disabled); b?.click(); return !!b; }, t);
 
 const browser = await puppeteer.launch({ executablePath: "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox"] });
@@ -58,7 +65,10 @@ try {
     await clickText(manager, "Save confirmed request");
     await saved;
     const id = manager.url().split("/").pop();
-    check(`${label}: request created through review page`, /^[0-9a-f-]{36}$/.test(id), `decisions: ${open.slice(0, 80)} · budget shown ${calc}`);
+    const created = JSON.parse((await api(manager, `/api/rfqs/${id}`)).text);
+    const p = created.policy ?? {};
+    check(`${label}: request created through review page with the confirmed policy`, /^[0-9a-f-]{36}$/.test(id) && calc && p.quantity === 50 && p.maxTotalPaise === 600_000_000 && p.maxAdvancePercent === 30 && p.requireWarranty === true && p.requireGstInvoice === true && p.minEligibleSuppliers === 3 && p.deliverByDate === delivery && p.deliveryCity === "Bengaluru",
+      `decisions: ${open.slice(0, 60)} · ${JSON.stringify(p).slice(0, 160)}`);
     return id;
   }
 
@@ -66,8 +76,8 @@ try {
     await manager.goto(`${base}/app/rfqs/${id}`, { waitUntil: "networkidle0" });
     await manager.waitForFunction(() => /Search not set up|No matches|Search unavailable|Live directory|Saved directory|Fictional/.test(document.body.innerText), { timeout: 20000 });
     const status = await manager.evaluate(() => document.body.innerText.match(/Search not set up|No matches|Search unavailable|Live directory data|Saved directory data|Fictional demo data/)?.[0]);
-    const preselected = await manager.evaluate(() => document.body.innerText.match(/(\d+) shortlisted/)?.[1] ?? "0");
-    check(`${label}: discovery honest state, nothing pre-selected`, status === "Search not set up" && preselected === "0", `${status}; shortlisted ${preselected}`);
+    const selectedCount = await manager.evaluate(() => { const el = [...document.querySelectorAll("div")].find(d => d.textContent?.trim().startsWith("Suppliers selected") && d.children.length <= 3); return el?.textContent?.match(/Suppliers selected\s*(\d+)/)?.[1] ?? null; });
+    check(`${label}: discovery honest state, nothing pre-selected`, status === "Search not set up" && selectedCount === "0", `${status}; selected ${selectedCount}`);
     for (const name of [`${LONG} (${label} ${RUN})`, `Birch Hardware ${label} ${RUN}`, `Cobalt Supply ${label} ${RUN}`]) {
       await manager.type('input[placeholder="Add a supplier you know"]', name);
       await clickText(manager, "Add");
@@ -81,7 +91,9 @@ try {
     await clickText(manager, "Freeze rules and create");
     const res = await opened;
     const body = await res.json();
-    check(`${label}: round opened with 3 private links`, res.status() === 200 && body.invitations?.length === 3, `${res.status()} closes ${body.closesAt}`);
+    const chosen = new Date(`${closeAt.slice(0, 16)}:00+05:30`).getTime();
+    const drift = Math.abs(new Date(body.closesAt).getTime() - chosen);
+    check(`${label}: round opened with 3 private links, closing at the chosen IST minute`, res.status() === 200 && body.invitations?.length === 3 && drift < 60_000, `${res.status()} closes ${body.closesAt} drift ${Math.round(drift / 1000)} s`);
     await manager.screenshot({ path: `${out}/${label}-opened-1440.png`, fullPage: true });
     return { closesAt: body.closesAt, links: body.invitations.map(i => base + i.url) };
   }
@@ -143,13 +155,14 @@ try {
     const leaks = ["unitPricePaise", "totalPaise", "advancePaise", "10400000", "10800000", "11200000", "520000000", "findings"].filter(s => view.text.includes(s));
     check(`${label}: buyer API while open has no prices or findings`, view.status === 200 && leaks.length === 0 && JSON.parse(view.text).state === "OPEN", `leaks: ${leaks.join(",") || "none"}`);
     // Seeded history legitimately contains closed-round amounts, so look for anything tied to this open round.
-    const dash = JSON.parse((await api(manager, "/api/dashboard")).text);
-    const tied = JSON.stringify(dash, (k, v) => v).match(new RegExp(`\\{[^{}]*${id}[^{}]*\\}`, "g")) ?? [];
-    const priced = tied.filter(o => /Paise|unitPrice|advancePercent|eligib/i.test(o.replace(/"eligibleCount":\d+,?|"minEligible":\d+,?/g, "")));
+    const dashRes = await api(manager, "/api/dashboard");
+    const dash = JSON.parse(dashRes.text);
+    const tied = objects(dash).filter(o => Object.values(o).includes(id));
+    const priced = tied.filter(o => Object.keys(o).some(k => /paise|price|advance|eligib|finding|supplier/i.test(k) && !["eligibleCount", "minEligible"].includes(k)));
     const names = [`Birch Hardware ${label} ${RUN}`, `Cobalt Supply ${label} ${RUN}`, `(${label} ${RUN})`].filter(n => JSON.stringify(dash).includes(n));
-    check(`${label}: dashboard API while open has no amounts or supplier names for this round`, priced.length === 0 && names.length === 0, `objects ${tied.length}, priced ${priced.length}, names ${names.join("|") || "none"}`);
+    check(`${label}: dashboard API while open has no amounts or supplier names for this round`, dashRes.status === 200 && tied.length > 0 && priced.length === 0 && names.length === 0, `objects ${tied.length}, priced ${priced.length}, names ${names.join("|") || "none"}`);
     const supB = await api(rounds[label].B.page, "/api/supplier/rfq");
-    check(`${label}: supplier B cannot see A or C`, !supB.text.includes("10400000") && !supB.text.includes("11200000"), supB.status);
+    check(`${label}: supplier B sees only its own quote`, supB.status === 200 && supB.text.includes(`Birch Hardware ${label} ${RUN}`) && !supB.text.includes("10400000") && !supB.text.includes("11200000") && !supB.text.includes(`Cobalt Supply ${label}`), supB.status);
     const asBuyer = await api(rounds[label].A.page, `/api/rfqs/${id}`);
     check(`${label}: supplier session on buyer API is refused`, asBuyer.status === 401 || asBuyer.status === 403, asBuyer.status);
   }
@@ -161,9 +174,9 @@ try {
   const orbit = await octx.newPage();
   await signIn(orbit, base, "orbit");
   const cross = await api(orbit, `/api/rfqs/${orderId}`);
-  check("Orbit manager gets 404/403 on Acme request", cross.status === 404 || cross.status === 403, cross.status);
+  check("Orbit manager gets 404 on Acme request", cross.status === 404, cross.status);
   const orbitList = await api(orbit, "/api/rfqs");
-  check("Acme request absent from Orbit list", !orbitList.text.includes(orderId));
+  check("Acme request absent from Orbit list", orbitList.status === 200 && Array.isArray(JSON.parse(orbitList.text)) && !orbitList.text.includes(orderId), orbitList.status);
 
   // Wait for the server deadline.
   const closeMs = Math.max(new Date(order.closesAt).getTime(), new Date(hold.closesAt).getTime()) - Date.now();
@@ -174,7 +187,7 @@ try {
 
   // ORDER: recommended, recommend → finance approves twice concurrently → one PO.
   const ov = JSON.parse((await api(manager, `/api/rfqs/${orderId}`)).text);
-  check("order: 3 eligible, A revision 2 recommended", ov.decision?.status === "RECOMMENDED" && ov.decision.eligibleCount === 3, JSON.stringify(ov.decision).slice(0, 160));
+  check("order: 3 eligible, A revision 2 recommended", ov.decision?.status === "RECOMMENDED" && ov.decision.eligibleCount === 3 && ov.decision.bidVersionId === rev2body.id, JSON.stringify(ov.decision).slice(0, 160));
   await manager.goto(`${base}/app/rfqs/${orderId}`, { waitUntil: "networkidle0" });
   await manager.screenshot({ path: `${out}/buyer-closed-order-1440.png`, fullPage: true });
   const rec = manager.waitForResponse(r => r.url().endsWith(`/api/rfqs/${orderId}/recommend`));
@@ -204,7 +217,7 @@ try {
   await finance.screenshot({ path: `${out}/po-390.png`, fullPage: true });
   const aOrder = await api(rounds.order.A.page, "/api/supplier/order");
   const bOrder = await api(rounds.order.B.page, "/api/supplier/order");
-  check("winning supplier sees the order; another supplier does not", aOrder.text.includes(po1) && !bOrder.text.includes(po1), `${aOrder.status}/${bOrder.status}`);
+  check("winning supplier sees the order; another supplier gets 404", aOrder.status === 200 && aOrder.text.includes(po1) && bOrder.status === 404 && !bOrder.text.includes(po1), `${aOrder.status}/${bOrder.status}`);
 
   // HOLD: two eligible of three.
   const hv = JSON.parse((await api(manager, `/api/rfqs/${holdId}`)).text);
@@ -215,7 +228,7 @@ try {
   await manager.screenshot({ path: `${out}/buyer-hold-1440.png`, fullPage: true });
   const anyBid = hv.results?.find(r => r.latest)?.latest?.id;
   const forced = await api(manager, `/api/rfqs/${holdId}/recommend`, { method: "POST", body: JSON.stringify({ bidVersionId: anyBid ?? "00000000-0000-0000-0000-000000000000" }) });
-  check("hold: recommend via API is refused", forced.status >= 400 && forced.status < 500, `${forced.status} ${forced.text.slice(0, 80)}`);
+  check("hold: recommend via API is refused with APPROVAL_BLOCKED", forced.status === 409 && JSON.parse(forced.text).error?.code === "APPROVAL_BLOCKED", `${forced.status} ${forced.text.slice(0, 80)}`);
 
   // Dashboard answers "what needs my action" for both roles.
   await manager.goto(base + "/app", { waitUntil: "networkidle0" });
@@ -227,7 +240,11 @@ try {
 
   // Cross-origin write is refused (CSRF check) even with a valid session cookie.
   const csrf = await manager.evaluate(async () => { const r = await fetch("/api/rfqs", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); return r.status; });
-  check("same-origin write still works (validation error, not origin error)", csrf === 422 || csrf === 400, csrf);
+  check("same-origin write still works (validation error, not origin error)", csrf === 422, csrf);
+  const cookies = (await manager.cookies()).map(c => `${c.name}=${c.value}`).join("; ");
+  const me = JSON.parse((await api(manager, "/api/me")).text);
+  const evil = await fetch(base + "/api/rfqs", { method: "POST", headers: { cookie: cookies, origin: "https://attacker.example", "sec-fetch-site": "cross-site", "content-type": "application/json", "x-quotient-org": me.activeOrgId, "x-quotient-user": me.user.id }, body: "{}" });
+  check("cross-origin write with a valid session cookie is refused", evil.status === 403, evil.status);
 } catch (e) {
   check("script error", false, e.stack ?? e.message);
 } finally {

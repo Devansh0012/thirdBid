@@ -15,6 +15,8 @@ const out = `tests/e2e/artifacts/${label}`;
 mkdirSync(out, { recursive: true });
 
 export async function signIn(page, base, key) {
+  // Fixture credentials go only to a local app; never to a deployed origin.
+  if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(base)) throw new Error(`Refusing to sign in fixtures at ${base}`);
   const creds = JSON.parse(readFileSync(".demo-credentials.json", "utf8"));
   const user = creds.users.find(u => u.key === key);
   if (!user) throw new Error("No local demo user " + key);
@@ -22,6 +24,8 @@ export async function signIn(page, base, key) {
   await page.type('input[type="email"]', user.email);
   await page.type('input[type="password"]', user.password);
   await Promise.all([page.waitForNavigation({ waitUntil: "networkidle0" }).catch(() => {}), page.click('button[type="submit"]')]);
+  const me = await page.evaluate(() => fetch("/api/me").then(r => r.ok ? r.json() : null));
+  if (new URL(page.url()).pathname === "/sign-in" || me?.user?.email !== user.email) throw new Error(`Sign-in as ${key} did not take effect`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

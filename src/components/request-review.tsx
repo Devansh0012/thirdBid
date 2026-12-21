@@ -14,7 +14,7 @@ type Provenance = "stated" | "derived" | "unknown" | "conflict" | "buyer_edit" |
 type Correction = { source: "buyer_edit" | "org_default"; raw: string };
 type Corrections = Partial<Record<PolicyKey, Correction>>;
 type Read = { text: string; response: ParseResponse; at: string };
-type Draft = { text: string; title: string; corrections: Corrections; read: Read | null };
+type Draft = { text: string; title: string; corrections: Corrections; read: Read | null; reopened?: PolicyKey[]; proposals?: Partial<Record<PolicyKey, unknown>> };
 
 const KEYS: PolicyKey[] = ["itemDescription", "quantity", "deliveryCity", "deliverByDate", "maxTotalPaise", "maxAdvancePercent", "requireWarranty", "requireGstInvoice", "minEligibleSuppliers"];
 export const LABELS: Record<PolicyKey, string> = {
@@ -79,7 +79,8 @@ function SourceText({ read, review, terms, active, onPick }: { read: Read; revie
     const key = cover.find(s => s.key === active)?.key ?? cover.find(s => s.key)?.key;
     const isActive = !!active && cover.some(s => s.key === active);
     parts.push(key
-      ? <mark key={a} className={cover.some(s => s.conflict) ? "conflict cursor-pointer" : "evidence cursor-pointer"} data-active={isActive} onClick={() => onPick(key)}>{piece}</mark>
+      ? <mark key={a} role="button" tabIndex={0} aria-label={`${piece}: show ${LABELS[key].toLowerCase()}`} className={cover.some(s => s.conflict) ? "conflict cursor-pointer" : "evidence cursor-pointer"} data-active={isActive}
+          onClick={() => onPick(key)} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPick(key); } }}>{piece}</mark>
       : <mark key={a} className="evidence" data-active={false}>{piece}</mark>);
   }
   return <p className="whitespace-pre-wrap text-[15px] leading-7 text-slate-800">{parts}</p>;
@@ -96,13 +97,13 @@ function Control({ k, raw, onChange, id, invalid }: { k: PolicyKey; raw: string;
       <div role="radiogroup" aria-labelledby={id + "-label"} className="inline-flex overflow-hidden rounded-md border border-slate-300 bg-white text-sm">
         {(["yes", "no"] as const).map(v => (
           <label key={v} className={cx("cursor-pointer px-3 py-1.5 has-[:focus-visible]:outline has-[:focus-visible]:outline-2", raw === v ? "bg-slate-900 text-white" : "text-slate-700 hover:bg-slate-100")}>
-            <input type="radio" className="sr-only" name={id} value={v} checked={raw === v} onChange={() => onChange(v)} />{v === "yes" ? "Required" : "Not required"}
+            <input type="radio" className="sr-only" id={v === "yes" ? id : undefined} name={id} value={v} checked={raw === v} onChange={() => onChange(v)} />{v === "yes" ? "Required" : "Not required"}
           </label>
         ))}
       </div>
     );
   }
-  const common = { id, value: raw, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value), "aria-invalid": invalid || undefined, className: cx(inputCls, "num", invalid && "border-rose-400") };
+  const common = { id, "aria-labelledby": id + "-label", value: raw, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(e.target.value), "aria-invalid": invalid || undefined, className: cx(inputCls, "num", invalid && "border-rose-400") };
   if (k === "deliverByDate") return <input type="date" {...common} />;
   if (k === "maxTotalPaise") return <div className="flex items-center gap-2"><span className="text-slate-500" aria-hidden>₹</span><input inputMode="decimal" {...common} /></div>;
   if (k === "maxAdvancePercent") return <div className="flex items-center gap-2"><input inputMode="numeric" {...common} /><span className="text-slate-500" aria-hidden>%</span></div>;
@@ -124,6 +125,8 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
   const [read, setRead] = useState<Read | null>(null);
   const [corrections, setCorrections] = useState<Corrections>({});
   const [proposals, setProposals] = useState<Partial<Record<PolicyKey, unknown>>>({});
+  // Corrected fields whose evidence changed on a re-read. They count as undecided until the buyer acts again.
+  const [reopened, setReopened] = useState<PolicyKey[]>([]);
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   const [active, setActive] = useState<PolicyKey | null>(null);
   const [editing, setEditing] = useState(true);
@@ -139,15 +142,19 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
     if (!draftKey) { setRestored(true); return; }
     try {
       const d = JSON.parse(sessionStorage.getItem(draftKey) ?? "null") as Draft | null;
-      if (d) { setText(d.text); setTitle(d.title); setCorrections(d.corrections); setRead(d.read); setEditing(!d.read); }
+      const ok = d && typeof d.text === "string" && typeof d.title === "string" && typeof d.corrections === "object" && d.corrections !== null
+        && (d.read === null || (typeof d.read?.text === "string" && typeof d.read?.response?.fields === "object"));
+      if (d && !ok) sessionStorage.removeItem(draftKey);
+      if (d && ok) { setText(d.text); setTitle(d.title); setCorrections(d.corrections); setRead(d.read); setEditing(!d.read); setReopened(d.reopened ?? []); setProposals(d.proposals ?? {}); }
     } catch { /* ignore a corrupt draft */ }
     setRestored(true);
   }, [draftKey]);
   useEffect(() => {
     if (!draftKey || !restored) return;
-    const d: Draft = { text, title, corrections, read };
-    if (!text && !read) sessionStorage.removeItem(draftKey); else sessionStorage.setItem(draftKey, JSON.stringify(d));
-  }, [draftKey, restored, text, title, corrections, read]);
+    const d: Draft = { text, title, corrections, read, reopened, proposals };
+    try { if (!text && !read) sessionStorage.removeItem(draftKey); else sessionStorage.setItem(draftKey, JSON.stringify(d)); }
+    catch { /* storage unavailable or full: the draft stays in memory for this tab */ }
+  }, [draftKey, restored, text, title, corrections, read, reopened, proposals]);
 
   const response = read?.response;
   const review = response?.review ?? emptyReview();
@@ -170,21 +177,22 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
     return out;
   }, [corrections, response]); // eslint-disable-line react-hooks/exhaustive-deps
   const provenance = (k: PolicyKey): Provenance => corrections[k]?.source ?? review[k].status;
-  const open = KEYS.filter(k => (review[k].status === "conflict" && !corrections[k]) || !valid(k, values[k]));
+  const open = KEYS.filter(k => (review[k].status === "conflict" && !corrections[k]) || reopened.includes(k) || proposals[k] !== undefined || !valid(k, values[k]));
   // Decisions are fixed per reading so a card never jumps lists while the buyer is typing in it.
-  const decisions = KEYS.filter(k => review[k].status === "conflict" || review[k].status === "unknown" || !valid(k, proposed(k)));
+  const decisions = KEYS.filter(k => review[k].status === "conflict" || review[k].status === "unknown" || reopened.includes(k) || !valid(k, proposed(k)));
   const resolved = KEYS.filter(k => !decisions.includes(k));
   const openDecisions = decisions.filter(k => open.includes(k));
   const candidate = Object.fromEntries(KEYS.map(k => [k, values[k]])) as Policy;
   const check = PolicySchema.safeParse(candidate);
   const fingerprint = JSON.stringify({ text, title, candidate });
   const confirmed = confirmedFor === fingerprint;
-  const ready = !!read && !stale && open.length === 0 && check.success;
+  const ready = !!read && !busy && !stale && open.length === 0 && check.success;
   const terms = response?.commercialTerms ?? [];
 
   function setRaw(k: PolicyKey, raw: string, source: Correction["source"] = "buyer_edit") {
     setCorrections(c => ({ ...c, [k]: { source, raw } }));
     setProposals(p => { const n = { ...p }; delete n[k]; return n; });
+    setReopened(r => r.filter(x => x !== k));
   }
 
   async function runRead() {
@@ -201,9 +209,12 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
         const st = r.review?.[k]?.status;
         if (c && (st === "stated" || st === "derived") && r.fields[k] !== undefined && r.fields[k] !== fromRaw(k, c.raw)) diff[k] = r.fields[k];
       }
+      // Any corrected field whose evidence changed (new conflict, new or different source words) is reopened.
+      const quotes = (rv?: FieldReview) => JSON.stringify((rv?.sources ?? []).map(x => x.quote));
+      const again = KEYS.filter(k => corrections[k] && (r.review?.[k]?.status === "conflict" || quotes(r.review?.[k]) !== quotes(read?.response.review?.[k])));
+      setReopened(again);
       setProposals(diff);
       setRead({ text: sent, response: r, at: new Date().toISOString() });
-      if (!title && r.title) setTitle(r.title);
       setEditing(false);
     } catch (e) {
       if (mine !== seq.current) return;
@@ -221,8 +232,8 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
     setSaving(true); setError(null);
     try {
       await onSave({ title: title.trim() || `${check.data.quantity} × ${check.data.itemDescription}`.slice(0, 120), policy: check.data });
-      if (draftKey) sessionStorage.removeItem(draftKey);
-    } catch (e) { setError((e as Error).message); setSaving(false); }
+    } catch (e) { setError((e as Error).message); setSaving(false); return; }
+    try { if (draftKey) sessionStorage.removeItem(draftKey); } catch { /* best effort after a successful save */ }
   }
 
   const methodNote = !response ? null : response.method === "model"
@@ -247,7 +258,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
   const editor = (
     <div>
       <label htmlFor="request-text" className="text-xs font-semibold uppercase tracking-wider text-slate-600">Describe the purchase</label>
-      <textarea id="request-text" value={text} onChange={e => setText(e.target.value)} rows={8} maxLength={5000}
+      <textarea id="request-text" value={text} onChange={e => { setText(e.target.value); if (busy) { seq.current++; setBusy(false); } }} rows={8} maxLength={5000}
         placeholder="e.g. 20 laptops at ₹65k each for Pune by 15 Jan, advance up to 20%, GST invoice required. Need 3 eligible quotes."
         className={cx(inputCls, "mt-2 resize-y text-[15px] leading-7")} />
       <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -313,6 +324,12 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
                           <div className="min-w-[12rem] flex-1 sm:max-w-xs"><span className="sr-only">{LABELS[k]}</span><Control k={k} id={`field-${k}`} raw={raw} onChange={v => setRaw(k, v)} invalid={!!raw && !valid(k, fromRaw(k, raw))} /></div>
                           {offerDefault && <Button variant="secondary" onClick={() => setRaw(k, toRaw(k, def), "org_default")}>Use organisation default: {display(k, def)}</Button>}
                         </div>
+                        {reopened.includes(k) && (
+                          <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-amber-950">
+                            Your text changed here since you set this value. Check it again.
+                            {valid(k, values[k]) && <button type="button" className="font-semibold underline" onClick={() => setReopened(r => r.filter(x => x !== k))}>Keep {display(k, values[k])}</button>}
+                          </p>
+                        )}
                         {k === "itemDescription" && terms.some(t => t.kind === "multi_item") && <p className="mt-2 text-xs text-slate-700">Quotient compares one item per request. Choose one item here and create a separate request for the rest.</p>}
                       </li>
                     );
@@ -360,7 +377,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
             {(terms.length > 0 || !!response?.specifications?.length) && (
               <section aria-labelledby="recorded">
                 <h2 id="recorded" className="font-display text-xl font-semibold">Recorded, not checked automatically</h2>
-                <p className="mt-1 text-sm text-slate-600">Kept for your reference. Quotient does not enforce these; check them yourself when you compare quotes.</p>
+                <p className="mt-1 text-sm text-slate-600">Shown while you review only. These are not saved with the request, not shown to suppliers and not checked. Put anything suppliers must meet into the rules above or the item specification.</p>
                 <ul className="mt-3 space-y-2 text-sm">
                   {response?.specifications?.map(s => <li key={s.name + s.value} className="rounded-md border border-slate-200 bg-white px-3 py-2"><span className="text-slate-600">Suggested detail · </span>{s.name}: {s.value}</li>)}
                   {terms.map((t, i) => (
@@ -381,7 +398,7 @@ export function RequestReview({ parse, defaults, draftKey, onSave, initialText =
                 <input type="checkbox" className="mt-0.5 h-4 w-4 accent-slate-900" checked={confirmed} disabled={!ready} onChange={e => setConfirmedFor(e.target.checked ? fingerprint : null)} />
                 <span>I confirm these rules. When bidding opens they are frozen, and every supplier sees the same rules and deadline.</span>
               </label>
-              {!ready && <p className="mt-2 text-sm text-amber-900">{stale ? "Read the changed text again before confirming." : open.length ? `Resolve ${open.length} decision${open.length === 1 ? "" : "s"} above before confirming.` : "Complete every rule before confirming."}</p>}
+              {!ready && <p className="mt-2 text-sm text-amber-900">{stale ? "Read the changed text again before confirming." : open.length ? `Resolve ${open.length} item${open.length === 1 ? "" : "s"} marked above before confirming.` : "Complete every rule before confirming."}</p>}
               {read && confirmedFor && !confirmed && ready && <p className="mt-2 text-sm text-amber-900">Something changed after you confirmed. Check the rules and confirm again.</p>}
               <div className="mt-4">
                 {error && read && <div className="mb-3"><ErrorBanner error={error} /></div>}

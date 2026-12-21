@@ -3,13 +3,21 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { cx } from "@/components/ui";
-import { api, ApiRequestError } from "@/lib/api-client";
+import { api, setShownSession, ApiRequestError } from "@/lib/api-client";
 import { can, type MeResponse, type Membership, type Notification, type Permission } from "@/lib/contract";
 import { formatIST } from "@/lib/format";
 import { supabaseBrowser } from "@/lib/supabase/client";
 
 type Session = { me: MeResponse; active: Membership; can: (p: Permission) => boolean; refresh: () => void };
 const Ctx = createContext<Session | null>(null);
+function announce(kind: "org" | "signout") {
+  try { const c = new BroadcastChannel("quotient-session"); c.postMessage({ kind }); c.close(); } catch { /* best effort */ }
+}
+/** Drafts and one-time supplier links live in sessionStorage; nothing of the previous account may remain. */
+function clearTabData() {
+  try { sessionStorage.clear(); } catch { /* storage unavailable */ }
+}
+
 export function useSession(): Session {
   const s = useContext(Ctx);
   if (!s) throw new Error("useSession outside AppShell");
@@ -164,15 +172,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     });
   }, [router, pathname]);
   useEffect(() => { refresh(); }, [refresh]);
+  // Bind API calls to the user and organisation this tab shows, and follow changes made in other tabs.
+  useEffect(() => {
+    setShownSession(me && me.activeOrgId ? { userId: me.user.id, orgId: me.activeOrgId } : null);
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel("quotient-session");
+      channel.onmessage = (e: MessageEvent<{ kind: string }>) => {
+        if (e.data?.kind === "signout") { clearTabData(); window.location.assign("/sign-in"); }
+        else if (e.data?.kind === "org") window.location.assign("/app?changed=org");
+      };
+    } catch { /* older browsers: the server check (409) still protects every call */ }
+    return () => channel?.close();
+  }, [me]);
   useEffect(() => setMenu(false), [pathname]);
 
   async function switchOrg(orgId: string) {
     if (!orgId || orgId === me?.activeOrgId) return;
     await api.setActiveOrg(orgId);
+    announce("org");
     window.location.assign("/app"); // full reload: every view re-fetches under the new tenant
   }
   async function signOut() {
     await supabaseBrowser().auth.signOut();
+    clearTabData();
+    announce("signout");
     window.location.assign("/sign-in");
   }
 

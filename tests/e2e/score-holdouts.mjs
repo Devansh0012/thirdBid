@@ -6,6 +6,16 @@ import { readFileSync } from "node:fs";
 const [specPath, runPath] = process.argv.slice(2);
 const spec = JSON.parse(readFileSync(specPath, "utf8"));
 const run = JSON.parse(readFileSync(runPath, "utf8"));
+// Completeness: every spec case must appear exactly once in each variant, and nothing else may.
+let failed = false;
+const ids = spec.cases.map(c => c.id);
+if (new Set(ids).size !== ids.length) { console.error("Duplicate case ids in spec"); process.exit(2); }
+if (!run.candidate) { console.error("Run has no candidate output"); process.exit(2); }
+for (const variant of ["baseline", "candidate"].filter(v => run[v])) {
+  const got = run[variant].map(r => r.id);
+  const missing = ids.filter(i => !got.includes(i)), extra = got.filter(i => !ids.includes(i)), dup = got.filter((i, n) => got.indexOf(i) !== n);
+  if (missing.length || extra.length || dup.length) { console.error(`${variant}: incomplete run (missing ${missing}, extra ${extra}, duplicate ${dup})`); process.exit(2); }
+}
 const norm = v => typeof v === "string" ? v.trim().toLowerCase().replace(/\s+/g, " ") : v;
 for (const variant of ["baseline", "candidate"].filter(v => run[v])) {
   const t = { statedExpected: 0, statedCorrect: 0, missed: 0, wrong: 0, criticalSilentWrong: 0, ambiguities: 0, ambiguitiesSurfaced: 0, unsupportedFills: 0, unnecessaryQuestions: 0 };
@@ -13,7 +23,8 @@ for (const variant of ["baseline", "candidate"].filter(v => run[v])) {
   for (const c of spec.cases) {
     const out = run[variant].find(r => r.id === c.id);
     if (!out) { lines.push(`${c.id} missing output`); continue; }
-    const surfaced = k => out.review?.[k]?.status === "conflict" || (out.review?.[k]?.status === "unknown" && out.fields[k] === undefined);
+    // Surfaced means the field is left empty AND marked conflict or unknown; a populated value is never "surfaced".
+    const surfaced = k => out.fields[k] === undefined && ["conflict", "unknown"].includes(out.review?.[k]?.status);
     for (const [k, exp] of Object.entries(c.expect)) {
       const got = out.fields[k];
       const crit = c.critical?.includes(k);
@@ -51,6 +62,10 @@ for (const variant of ["baseline", "candidate"].filter(v => run[v])) {
   console.log(`\n== ${variant} ==`);
   console.log(`stated unambiguous values correct: ${t.statedCorrect}/${t.statedExpected} (${pct(t.statedCorrect, t.statedExpected)}) · missed ${t.missed} · silently wrong ${t.wrong}`);
   console.log(`critical silent errors: ${t.criticalSilentWrong} · ambiguities surfaced: ${t.ambiguitiesSurfaced}/${t.ambiguities} · unsupported autofills: ${t.unsupportedFills}`);
-  console.log(`gate (0 critical silent, ≥95% stated, all ambiguities): ${t.criticalSilentWrong === 0 && t.statedCorrect / t.statedExpected >= 0.95 && t.ambiguitiesSurfaced === t.ambiguities ? "PASS" : "FAIL"}`);
+  const pass = t.statedExpected > 0 && t.criticalSilentWrong === 0 && t.statedCorrect / t.statedExpected >= 0.95 && t.ambiguitiesSurfaced === t.ambiguities;
+  if (variant === "candidate" && !pass) failed = true;
+  console.log(`gate (0 critical silent, ≥95% stated, all ambiguities): ${pass ? "PASS" : "FAIL"}`);
   for (const l of lines) console.log("  " + l);
 }
+
+process.exitCode = failed ? 1 : 0;

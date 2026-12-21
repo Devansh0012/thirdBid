@@ -5,7 +5,8 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, scryptSync, s
 
 const b64 = value => Buffer.from(value).toString("base64url");
 
-export function startLocalAuth({ port = 54321, pool, onLog = () => {} } = {}) {
+export function startLocalAuth({ port = 54321, pool, onLog = () => {}, secret, appOrigin = "http://localhost:3000" } = {}) {
+  if (!secret) throw new Error("Local auth needs a secret for admin and QA endpoints");
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const kid = randomBytes(8).toString("hex");
   const jwk = { ...publicKey.export({ format: "jwk" }), kid, alg: "ES256", use: "sig", key_ops: ["verify"] };
@@ -60,11 +61,14 @@ export function startLocalAuth({ port = 54321, pool, onLog = () => {} } = {}) {
     let data = {};
     try { data = body ? JSON.parse(body) : {}; } catch { /* leave empty */ }
     const send = (status, value) => {
-      res.writeHead(status, { "content-type": "application/json", "access-control-allow-origin": req.headers.origin ?? "*", "access-control-allow-credentials": "true",
+      res.writeHead(status, { "content-type": "application/json", "access-control-allow-origin": appOrigin, "access-control-allow-credentials": "true",
         "access-control-allow-headers": "authorization, apikey, content-type, x-client-info, x-supabase-api-version", "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS" });
       res.end(value === undefined ? "" : JSON.stringify(value));
     };
     if (req.method === "OPTIONS") return send(204);
+    if (req.headers.origin && req.headers.origin !== appOrigin) return send(403, { msg: "Origin not allowed by the local auth stand-in" });
+    const privileged = url.pathname.includes("/admin/") || url.pathname.includes("/__local/");
+    if (privileged && (req.headers.authorization ?? "") !== `Bearer ${secret}`) return send(401, { msg: "Local QA secret required" });
     onLog(`${req.method} ${url.pathname}`);
     const path = url.pathname.replace(/^\/auth\/v1/, "");
     try {

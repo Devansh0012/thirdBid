@@ -10,10 +10,16 @@ export class ApiRequestError extends Error {
   constructor(public status: number, public code: string, message: string) { super(message); }
 }
 
+/** The user and organisation this tab is showing. Sent on every call so the server can refuse a request made
+ * by a tab whose session or organisation changed in another tab (contract C5.1). */
+let shown: { userId: string; orgId: string } | null = null;
+export function setShownSession(value: { userId: string; orgId: string } | null) { shown = value; }
+const SESSION_CHANGED = new Set(["ORG_CHANGED", "SESSION_CHANGED"]);
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    headers: { "Content-Type": "application/json", ...(shown ? { "x-quotient-org": shown.orgId, "x-quotient-user": shown.userId } : {}), ...(init?.headers ?? {}) },
     credentials: "same-origin",
     cache: "no-store",
   });
@@ -22,6 +28,10 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   try { body = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
   if (!res.ok) {
     const err = (body as ApiError | null)?.error;
+    if (err && SESSION_CHANGED.has(String(err.code)) && typeof window !== "undefined") {
+      // Never show one tenant's data under another's heading: start this tab again from the dashboard.
+      window.location.assign(`/app?changed=${String(err.code) === "ORG_CHANGED" ? "org" : "session"}`);
+    }
     throw new ApiRequestError(res.status, err?.code ?? "UNKNOWN", err?.message ?? `Request failed (${res.status})`);
   }
   return body as T;

@@ -63,6 +63,15 @@ try {
     const kept = await page.$eval("#field-maxAdvancePercent", el => el.value);
     check(`${width}: re-read keeps buyer correction`, kept === "25", kept);
     await page.screenshot({ path: `${out}/try-resolved-${width}.png`, fullPage: true });
+    // R5-02 regression: a decided field must reopen when a re-read brings new evidence for it.
+    await page.$eval('input[name="field-requireWarranty"][value="yes"]', el => el.click());
+    if (width === 390) await clickText(page, "Show original request");
+    await clickText(page, "Edit text");
+    await page.type("#request-text", " Warranty not needed.");
+    await clickText(page, "Read again");
+    await new Promise(r => setTimeout(r, 400));
+    const reopen = await page.evaluate(() => ({ text: document.body.innerText, cb: document.querySelector('#confirm ~ label input[type="checkbox"], input[type="checkbox"]')?.disabled }));
+    check(`${width}: R5-02 decided field reopens when its evidence changes`, /changed here since you set this value/.test(reopen.text) && reopen.cb === true);
     // Keyboard: Tab reaches the read button region and decision inputs
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(`${width}: no horizontal overflow`, overflow <= 0, `${overflow}px`);

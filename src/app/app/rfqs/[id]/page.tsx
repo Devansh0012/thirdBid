@@ -9,7 +9,8 @@ import { CandidateCard, DataStatusBadge, AiBadge, InsightsCard, RfqDocumentCard 
 import type { Approval, BidVersion, BuyerRfqViewV2 as BuyerRfqView, Candidate, CandidatesResponseV3 as CandidatesResponse, RfqInsights, Invitation, Policy, PurchaseOrderV2, SupplierInput, SupplierResult } from "@/lib/contract";
 import { formatDate, formatINR, formatIST, formatLakh } from "@/lib/format";
 
-const invKey = (id: string) => `thirdbid:invites:${id}`;
+/** One-time supplier links, kept for this tab only and only for the user and organisation that created them. */
+const invKey = (id: string, userId: string, orgId: string) => `quotient:links:${userId}:${orgId}:${id}`;
 
 function PolicySummary({ p }: { p: Policy }) {
   const rows: [string, string][] = [
@@ -32,15 +33,15 @@ export default function BuyerRfqPage() {
   const [view, setView] = useState<BuyerRfqView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [invites, setInvites] = useState<Invitation[]>([]);
-  const { can } = useSession();
+  const { can, me, active } = useSession();
   const canWrite = can("rfq.write");
   useBreadcrumbTitle(view?.title);
 
   const load = useCallback(() => api.getRfq(id).then((v) => { setView(v); setError(null); }).catch((e: Error) => { if (!handleAuthError(e)) setError(e.message); }), [id]);
   useEffect(() => {
     load();
-    try { setInvites(JSON.parse(sessionStorage.getItem(invKey(id)) ?? "[]")); } catch { /* ignore */ }
-  }, [id, load]);
+    try { setInvites(canWrite ? JSON.parse(sessionStorage.getItem(invKey(id, me.user.id, active.orgId)) ?? "[]") : []); } catch { /* ignore */ }
+  }, [id, load, canWrite, me.user.id, active.orgId]);
   useEffect(() => {
     if (!view || view.state === "DRAFT") return;
     const t = setInterval(load, view.state === "OPEN" ? 2000 : 5000); // closed: watch approval / PO / acknowledgement
@@ -65,7 +66,7 @@ export default function BuyerRfqPage() {
           <div className="grid gap-6 lg:grid-cols-3">
             <div className="min-w-0 space-y-6 lg:col-span-2">
               {view.state === "DRAFT" && !canWrite && <Card><p className="text-sm text-slate-600">This request is a draft. A procurement manager will choose suppliers and open bidding.</p></Card>}
-              {view.state === "DRAFT" && canWrite && <DraftPanel view={view} onOpened={(inv) => { setInvites(inv); try { sessionStorage.setItem(invKey(id), JSON.stringify(inv)); } catch { /* links stay in memory */ } load(); }} />}
+              {view.state === "DRAFT" && canWrite && <DraftPanel view={view} onOpened={(inv) => { setInvites(inv); try { sessionStorage.setItem(invKey(id, me.user.id, active.orgId), JSON.stringify(inv)); } catch { /* links stay in memory */ } load(); }} />}
               {view.state === "OPEN" && <OpenPanel view={view} onTick={load} />}
               {(view.state === "CLOSED" || view.state === "ORDERED") && <ResultsPanel view={view} onChange={load} />}
             </div>
@@ -107,6 +108,7 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
   const toggle = (c: Candidate) => setSelected((cur) => isSel(c) ? cur.filter((s) => norm(s) !== norm(c)) : [...cur, { name: c.name, domain: c.domain, crustdataId: c.crustdataId, source: c.source }]);
   const dupKeys = selected.map(norm).filter((k, i, a) => a.indexOf(k) !== i);
   const allFictional = selected.length > 0 && selected.every((s) => s.source === "fictional");
+  useEffect(() => { if (!allFictional) setDemoRound(false); }, [allFictional]);
   const closes = istToDate(deadline.date, deadline.time);
   const tooLate = deadline.date > view.policy.deliverByDate;
 
@@ -198,18 +200,20 @@ function DraftPanel({ view, onOpened }: { view: BuyerRfqView; onOpened: (inv: In
       </Card>
       <Card title="4 · Open sealed bidding">
         <div className="grid gap-4 sm:grid-cols-2">
-          <fieldset disabled={demoRound && allFictional}>
+          {demoRound && allFictional ? (
+            <div><p className="mb-1.5 text-sm font-medium text-slate-700">Bids close</p><p className="text-sm text-slate-800">2 minutes after you open bidding (rehearsal).</p></div>
+          ) : <fieldset>
             <legend className="mb-1.5 block text-sm font-medium text-slate-700">Bids close (India Standard Time)</legend>
             <div className="flex gap-2">
               <input type="date" aria-label="Closing date" className={inputCls} value={deadline.date} min={istToday()} max={view.policy.deliverByDate} onChange={(e) => setDeadline({ ...deadline, date: e.target.value })} />
               <input type="time" aria-label="Closing time" className={cx(inputCls, "w-32")} value={deadline.time} onChange={(e) => setDeadline({ ...deadline, time: e.target.value })} />
             </div>
             <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
-              {[1, 3, 7].map((d) => <button key={d} type="button" className="rounded-full border border-slate-300 px-2.5 py-1 hover:bg-slate-100" onClick={() => setDeadline(defaultDeadline(d))}>In {d} day{d > 1 ? "s" : ""}, 6:00 pm</button>)}
+              {[1, 3, 6].map((d) => <button key={d} type="button" className="rounded-full border border-slate-300 px-2.5 py-1 hover:bg-slate-100" onClick={() => setDeadline(defaultDeadline(d))}>In {d} day{d > 1 ? "s" : ""}, 6:00 pm</button>)}
             </div>
             <p className="mt-1.5 text-xs text-slate-600">Every supplier gets the same deadline, enforced by the server clock{Number.isFinite(closes.getTime()) ? `: ${formatIST(closes.toISOString())}` : ""}.</p>
             {tooLate && <p className="mt-1 text-xs font-medium text-rose-700">Bidding must close before the delivery date ({view.policy.deliverByDate}).</p>}
-          </fieldset>
+          </fieldset>}
           <Stat label="Suppliers selected" value={selected.length} sub={selected.length < view.policy.minEligibleSuppliers ? `Select at least ${view.policy.minEligibleSuppliers}: approval needs ${view.policy.minEligibleSuppliers} eligible quotes` : `Approval needs ${view.policy.minEligibleSuppliers} eligible quotes`} />
         </div>
         {allFictional && (

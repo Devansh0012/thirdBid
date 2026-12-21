@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AuthFrame, SubmitButton } from "@/components/auth";
 import { ErrorBanner, Field, inputCls } from "@/components/ui";
 import { supabaseBrowser } from "@/lib/supabase/client";
@@ -13,6 +13,9 @@ export default function ResetPassword() {
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [account, setAccount] = useState<string | null | undefined>(undefined);
+  // Show which account the recovery link signed in, so a password is never changed for the wrong person.
+  useEffect(() => { supabaseBrowser().auth.getUser().then((res: { data: { user: { email?: string } | null } }) => setAccount(res.data.user?.email ?? null)).catch(() => setAccount(null)); }, []);
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (password.length < 10) { setError("Use at least 10 characters."); return; }
@@ -24,11 +27,13 @@ export default function ResetPassword() {
   }
   return (
     <AuthFrame title="Choose a new password" footer={<Link href="/forgot-password" className="font-semibold text-slate-900 underline underline-offset-2">Request a new link</Link>}>
+      {account === null && <p role="alert" className="mb-4 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">This reset link has expired or was already used. Request a new one.</p>}
+      {account && <p className="mb-4 text-sm text-slate-700">Setting a new password for <b>{account}</b>. If that is not you, <Link href="/sign-in" className="underline">sign in</Link> instead.</p>}
       <form onSubmit={onSubmit} className="space-y-4">
         <Field label="New password" hint="At least 10 characters."><input type="password" autoComplete="new-password" required className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
         <Field label="Repeat new password"><input type="password" autoComplete="new-password" required className={inputCls} value={confirm} onChange={(e) => setConfirm(e.target.value)} /></Field>
         <ErrorBanner error={error} />
-        <SubmitButton busy={busy}>Save new password</SubmitButton>
+        <SubmitButton busy={busy || !account}>Save new password</SubmitButton>
       </form>
     </AuthFrame>
   );
