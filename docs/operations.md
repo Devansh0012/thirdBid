@@ -9,7 +9,7 @@ Status as of 21 Dec 2026 (cycle 2, branch `cycle2/experience`). Each control is 
 | OpenAI (Responses API, `store: false`) | Buyer presses **Read request**, only when `QUOTIENT_AI_PROCESSING` is `synthetic` (demo/staging) or `customer` (production with dated owner approval) | The buyer's request text exactly as typed, plus fixed instructions and schema | Org name, user identity, supplier names, quotes, prices, documents | `store: false`. Spend capped by the app ledger ($25 per UTC month) and, for evaluation, a $10 cumulative ledger. OpenAI abuse-monitoring retention per account terms: **Open** |
 | OpenAI | Discovery, RFQ document, post-close summary, supplier assistance | **Nothing.** Since cycle 2 (eac358d) these are deterministic | Everything | — |
 | Crustdata | Supplier discovery, Identify, Enrich | Search query built from item and city; a company domain or name the buyer typed | Prices, buyer identity, policy | Responses cached in `provider_cache`; searches stored in `supplier_searches` per request. Cost cap per call: **Open** (no spend ceiling is enforced in code). |
-| Supabase | Every request | Account emails, names, all application data | — | Hosted in the Supabase project region (Sydney, `aws-1-ap-southeast-2`). Data-residency acceptability for an Indian customer: **Open**. |
+| Supabase | Every request | Account emails, names, all application data | — | Existing project: Sydney (`aws-1-ap-southeast-2`), never modified by this work. Staging: dedicated Mumbai project (ap-south-1), planned, see [staging runbook](runbooks/staging.md). Production region for an Indian customer: **Open** (owner decision). |
 
 ## Controls checklist
 
