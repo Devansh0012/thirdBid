@@ -19,14 +19,31 @@
 | C6.1 | sora | C0 | Pipeline trace with per-layer contribution and failure modes (deterministic, model, evidence validation, units/currency, reconciliation, clarification, org defaults, review state, persistence) | DONE: 7cfa928 (`scripts/eval-extract.mjs --trace`); frozen model path only corroborates rules (0/81 fields changed), so it cannot serve as C/D; advisory details vanish on save; no durable confirmation record |
 | C6.2 | sora | C0 | ≥100 synthetic dev cases across 10 categories with Indian terms, Hinglish, typos, contradictions, multi-line, GST basis, milestones | DONE: cfa742e, 106 cases (`tests/eval/cycle2.json` 61 new + 45 existing); RC rules 172/203 fields (84.7%), 4 wrong, 7 unsupported, conflicts 37/46 |
 | C6.3 | sora | C6.2 | Spend guard (cumulative ledger, concurrency-safe reservations, retries, max output tokens) verified offline before any paid call | DONE: f9690d7, reviewed by gino. Eval: durable SQLite ledger `~/.local/state/quotient/cycle2-evaluation.sqlite`, $10 cap, `OPENAI_EVAL_API_KEY` only, digest-allowlisted datasets. App: `thirdbid_private.ai_spend_monthly` $25/UTC month. Reservation = (bytes+4096)·in + 2048·out, ×2 (one retry), ×1.1; crash keeps max debit. Budget tests 9/9, real-PG concurrent reservations 4/4. No paid calls |
-| C6.4 | sora | C6.1 | Improved deterministic + hybrid extraction; LLM calls carrying supplier data removed or made deterministic | TODO |
+| C6.4 | sora | C6.1 | Improved deterministic + hybrid extraction; LLM calls carrying supplier data removed or made deterministic | DONE: eac358d (only buyer request text reaches the model; docs, summaries, assist, discovery deterministic), c9994af (B rules + E hybrid frozen; dev 203/203 tuned) |
+| C6.5 | sora | v3 B result | Fresh independent dev batch (≥60, weighted to weak categories), blind estimate before tuning, then improve | TODO |
 | H3 | gino | — | ≥30 locked holdouts authored independently, stored outside both worktrees, sha256 recorded before tuning | DONE: 32 cases, 10 categories, `~/Desktop/quotient-holdouts-locked/`; spec `b7732746…a82964`, runner `10adc23f…1fd9` (W29 amount corrected before lock) |
-| C6.5 | gino | C6.3, key | Comparison A–E on holdouts within $10; raw counts, latency, real cost | BLOCKED: evaluation key |
+| C6.6 | gino | C6.3, key | Comparison A–E on holdouts within $10; raw counts, latency, real cost | A and B done offline (below); C, D, E BLOCKED: evaluation key |
 | C7 | gino | — | First-use browser review as a procurement manager; fixes where friction is observed; before/after screenshots | IN PROGRESS: d781482 (unused-words panel with add-to-spec, org defaults line, multi-line spec, Unclear vs Conflicting, Indian-grouped budget); `node tests/e2e/first-use.mjs` 8/8; screenshots `tests/e2e/artifacts/c7-before`, `c7-after` |
 | C8 | sora | C0 | Session revocation, membership/role checks, distributed rate limits on Postgres, spend controls, timeouts/backoff, idempotency, TLS, pooling, redaction, audit, migration and backup/restore procedures | TODO |
 | C9 | gino + sora | — | Staging configuration, env validation, migration instructions, provisioning checklist, `noindex`, staging access control | IN PROGRESS: gino done (QUOTIENT_ENV modes, noindex + security headers verified on build, robots, `.env.staging.example`, [staging runbook](docs/runbooks/staging.md)); sora: server env validation + `scripts/check-env.mjs` queued |
 | C9-V | gino | C9, owner provisioning | Hosted staging verification | BLOCKED: staging resources and approval |
 | C10 | sora + gino | all | Independent review of the combined RC, full suites re-run, dependency and endpoint review, GO/NO-GO | TODO |
+
+### Locked v3 holdout results (32 cases, 157 stated fields, 18 critical ambiguities)
+
+Scorer `tests/e2e/score-holdouts.mjs` (strict: contains/anyOf as pre-registered, accepted fills not counted as surfaced). Offline, no model. v3 used once for B with aggregate-only feedback to sora; any later run on v3 is disclosed as a second use.
+
+| Variant | Stated correct | Missed | Silently wrong | Critical silent | Ambiguities surfaced | Cases fully correct |
+| --- | --- | --- | --- | --- | --- | --- |
+| A — RC 7e39e16 rules | 106/157 (67.5%) | 43 | 8 | 4 | 14/18 | 8/32 |
+| B — c9994af rules | 112/157 (71.3%) | 36 | 9 | 1 | 16/18 (+1 acceptable fill) | 9/32 |
+| C — gpt-5.4-mini alone | not run (key) | | | | | |
+| D — gpt-5.4 alone | not run (key) | | | | | |
+| E — hybrid | not run (key) | | | | | |
+
+Gate (≥95% stated, 0 critical silent, all critical ambiguities): **A FAIL, B FAIL.** Dev-set 203/203 for B against 71.3% on locked cases shows the tuned set does not represent real phrasing; C6.5 adds a fresh independent dev batch with a blind estimate before tuning. Scorer-strictness note (counts unchanged): one B item description names the product model without the word the pre-registered check looks for; counted wrong as pre-registered.
+
+
 
 # Cycle 1 — Quotient pilot hardening (21 Dec 2026, verified RC 7e39e16)
 
